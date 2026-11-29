@@ -1,0 +1,301 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#0f2e25">
+<title>Visor de avistamiento</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon-192.png">
+<link rel="apple-touch-icon" href="icon-192.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Barlow:wght@400;500;600&family=Barlow+Semi+Condensed:wght@600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="leaflet.css">
+<style>
+/*
+VOICE: instrumento de campo, sobrio y directo; números grandes, palabras cortas.
+IDEA: una alidada / visor de torre de detección llevado al teléfono: retícula sobre la imagen real.
+PICTURE: la cámara a pantalla completa con la retícula; el resultado es mapa + perfil del terreno.
+COLOUR and TYPE: verde bosque CONAF de fondo, naranjo fuego para la mira y la acción, lima de chaleco para "listo". Barlow Semi Condensed para cifras, Barlow para texto.
+LAYOUT: HUD arriba (rumbo y ángulo), mira al centro, dock abajo con Fijar; hojas que suben desde abajo.
+*/
+:root{color-scheme:dark;--forest:#0f2e25;--forest2:#174034;--forest3:#21503f;--ink:#f3f6ef;--muted:#a9c0b4;--line:rgba(243,246,239,.16);--fire:#ff5a1f;--fire2:#ff7a45;--vest:#d8f84a;--warn:#ffb23e;--bad:#ff6b6b;
+--num:'Barlow Semi Condensed','Roboto Condensed','Arial Narrow',system-ui,sans-serif;--txt:'Barlow',system-ui,-apple-system,'Segoe UI',Roboto,sans-serif;
+--st:env(safe-area-inset-top,0px);--sb:env(safe-area-inset-bottom,0px)}
+*{box-sizing:border-box;min-width:0;-webkit-tap-highlight-color:transparent}
+html,body{height:100%;margin:0;background:#06140f;color:var(--ink);font:16px/1.45 var(--txt);overflow:hidden;overscroll-behavior:none}
+button,input,select{font:inherit;color:inherit}
+button{cursor:pointer;border:0;background:none;padding:0}
+:focus-visible{outline:3px solid var(--vest);outline-offset:2px}
+.hidden{display:none!important}
+
+/* Vista de cámara */
+#cam{position:fixed;inset:0;width:100%;height:100%;object-fit:cover;background:#06140f}
+#nocam{position:fixed;inset:0;background:radial-gradient(circle at 50% 50%,#173b30 0,#0a1f18 60%,#06140f 100%);display:grid;place-items:center}
+#nocam p{position:absolute;top:44%;margin:0;color:var(--muted);font-size:14px;text-align:center;padding:0 24px;transform:translateY(80px)}
+#reticle{position:fixed;left:50%;top:50%;width:min(64vw,300px);height:min(64vw,300px);transform:translate(-50%,-50%);pointer-events:none;overflow:visible}
+#reticle .sh{stroke:rgba(0,0,0,.55);stroke-width:4}
+#reticle .ln{stroke:#fff;stroke-width:1.6}
+#reticle .rg{stroke:var(--fire);stroke-width:2.2;fill:none}
+#reticle.cal .rg{stroke:var(--vest)}
+
+/* HUD */
+.hud{position:fixed;left:0;right:0;top:0;padding:calc(var(--st) + 10px) 16px 26px;display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);align-items:start;gap:4px 8px;background:linear-gradient(rgba(8,28,21,.88),rgba(8,28,21,.55) 70%,transparent);pointer-events:none}
+.hud .lbl{display:block;font-size:13px;color:var(--muted);line-height:1}
+.hud b{font:700 clamp(40px,12vw,56px)/1 var(--num);font-variant-numeric:tabular-nums;letter-spacing:-.01em;text-shadow:0 1px 3px rgba(0,0,0,.6)}
+.hud .card{font:600 22px/1 var(--num);color:var(--fire2);margin-left:6px}
+.hud .el{text-align:right}
+.hud .mid{grid-column:1/-1;grid-row:2;text-align:center}
+.chip{display:inline-flex;align-items:center;gap:6px;padding:5px 10px;border-radius:99px;font:600 14px/1 var(--num);background:rgba(15,46,37,.9);border:1px solid var(--line);white-space:nowrap}
+.chip i{width:8px;height:8px;border-radius:50%;background:var(--muted);display:inline-block}
+.chip.ok i{background:var(--vest)}.chip.mid i{background:var(--warn)}.chip.bad i{background:var(--bad)}
+
+.guide{position:fixed;left:50%;top:calc(var(--st) + 120px);transform:translateX(-50%);background:rgba(15,46,37,.92);border:1px solid var(--vest);border-radius:14px;padding:10px 14px;text-align:center;width:min(92vw,360px)}
+.guide strong{display:block;font:600 17px/1.2 var(--txt)}
+.guide .gd{font:700 24px/1.2 var(--num);font-variant-numeric:tabular-nums;color:var(--vest)}
+.guide small{color:var(--muted);font-size:13px}
+
+.zoom{position:fixed;right:10px;top:50%;transform:translateY(-50%);height:220px;width:44px;display:flex;align-items:center;justify-content:center;background:rgba(15,46,37,.7);border-radius:22px}
+.zoom input{writing-mode:vertical-lr;direction:rtl;height:190px;width:30px;accent-color:var(--fire)}
+
+/* Dock */
+.dock{position:fixed;left:0;right:0;bottom:0;padding:22px 16px calc(var(--sb) + 14px);background:linear-gradient(transparent,rgba(8,28,21,.7) 30%,rgba(8,28,21,.94));}
+.status{display:flex;flex-wrap:wrap;justify-content:center;gap:6px;margin-bottom:14px}
+.row{display:grid;grid-template-columns:1fr auto 1fr;align-items:center;gap:12px;max-width:460px;margin:0 auto}
+.side{display:flex;flex-direction:column;align-items:center;gap:4px;font-size:13px;color:var(--ink);min-height:56px;justify-content:center;border-radius:14px}
+.side svg{width:26px;height:26px;stroke:currentColor;fill:none;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.side:active{background:rgba(255,255,255,.08)}
+.fix{width:92px;height:92px;border-radius:50%;background:var(--fire);color:#1b0b03;font:700 20px/1 var(--num);box-shadow:0 0 0 5px rgba(255,90,31,.28),0 6px 18px rgba(0,0,0,.45);display:grid;place-items:center;transition:transform .12s}
+.fix:active{transform:scale(.94)}
+.fix.cal{background:var(--vest);box-shadow:0 0 0 5px rgba(216,248,74,.25),0 6px 18px rgba(0,0,0,.45)}
+.fix[disabled]{opacity:.45}
+
+/* Inicio */
+.start{position:fixed;inset:0;z-index:40;background:var(--forest);overflow:auto;padding:calc(var(--st) + 28px) 22px calc(var(--sb) + 28px);display:flex;flex-direction:column}
+.start .art{width:min(70vw,260px);margin:4px auto 18px;display:block}
+.start h1{font:700 40px/1.05 var(--num);margin:0 0 10px;text-wrap:balance}
+.start p{margin:0 0 14px;color:#dbe6df;max-width:60ch}
+.start ul{margin:0 0 18px;padding-left:20px;color:#dbe6df}
+.start li{margin:4px 0}
+.start small{color:var(--muted);font-size:13px}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;min-height:48px;padding:10px 18px;border-radius:12px;background:var(--forest3);border:1px solid var(--line);font-weight:600;font-size:16px}
+.btn.pri{background:var(--fire);color:#1b0b03;border:0;font:700 20px/1 var(--num);min-height:56px}
+.btn.lime{background:var(--vest);color:#122003;border:0}
+.btn.ghost{background:transparent}
+.btn.sm{min-height:44px;padding:8px 14px;font-size:15px}
+a.btn{text-decoration:none;color:var(--ink)}
+
+/* Hojas */
+.sheet{position:fixed;left:0;right:0;bottom:0;z-index:30;max-height:92%;height:92%;background:var(--forest);border-radius:20px 20px 0 0;box-shadow:0 -8px 30px rgba(0,0,0,.5);display:flex;flex-direction:column;transform:translateY(105%);transition:transform .25s ease-out}
+.sheet.open{transform:none}
+@media (prefers-reduced-motion:reduce){.sheet{transition:none}}
+.sh-head{display:flex;align-items:center;gap:10px;padding:14px 16px 10px;border-bottom:1px solid var(--line)}
+.sh-head h2{flex:1;margin:0;font:700 26px/1.1 var(--num)}
+.x{width:44px;height:44px;border-radius:50%;background:var(--forest2);display:grid;place-items:center;font-size:22px}
+.sh-body{overflow:auto;padding:14px 16px calc(var(--sb) + 24px);-webkit-overflow-scrolling:touch}
+.big{font:700 clamp(26px,8vw,34px)/1.1 var(--num);font-variant-numeric:tabular-nums;margin:2px 0;word-break:break-word}
+.sub{color:var(--muted);font-size:14px}
+.utm{font:600 20px/1.25 var(--num);font-variant-numeric:tabular-nums}
+.grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin:14px 0}
+.cell{background:var(--forest2);border-radius:12px;padding:10px 12px}
+.cell .k{font-size:13px;color:var(--muted)}
+.cell .v{font:700 24px/1.15 var(--num);font-variant-numeric:tabular-nums;white-space:nowrap}
+.cell .v small{font:500 14px var(--txt);color:var(--muted)}
+.sector{background:var(--forest2);border-radius:12px;padding:12px;margin:0 0 14px;border-left:4px solid var(--fire)}
+.sector b{font-size:18px}
+.map{height:300px;border-radius:14px;overflow:hidden;margin:0 0 10px;background:#173b30}
+.maptools{display:flex;gap:8px;flex-wrap:wrap;margin:0 0 14px}
+.fig{position:relative;height:170px;margin:0 0 6px;background:var(--forest2);border-radius:12px}
+.fig canvas{position:absolute;inset:0;width:100%;height:100%}
+.actions{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin:16px 0 10px}
+.actions .btn{width:100%}
+.note{font-size:14px;color:var(--muted);margin:10px 0}
+.warnbox{background:rgba(255,178,62,.14);border:1px solid rgba(255,178,62,.5);border-radius:12px;padding:10px 12px;margin:0 0 12px;font-size:15px}
+h3{font:700 20px/1.2 var(--num);margin:22px 0 8px}
+.list{display:flex;flex-direction:column;gap:8px}
+.item{display:flex;gap:12px;align-items:center;background:var(--forest2);border-radius:12px;padding:10px 12px;min-height:56px;text-align:left;width:100%}
+.item .t{flex:1}
+.item .t b{display:block;font-weight:600}
+.item .t span{font-size:13px;color:var(--muted)}
+.item .n{font:700 18px/1.1 var(--num);text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}
+.item input[type=checkbox]{width:24px;height:24px;accent-color:var(--fire);flex:none}
+.item.sel{outline:2px solid var(--fire)}
+.field{display:grid;grid-template-columns:minmax(0,1fr) 140px;align-items:center;gap:10px;padding:10px 0;border-bottom:1px solid var(--line)}
+.field label{font-size:15px}
+.field label small{display:block;color:var(--muted);font-size:13px}
+.field input,.field select{width:100%;min-height:44px;font-size:16px;background:var(--forest2);border:1px solid var(--line);border-radius:10px;padding:8px 10px;text-align:right}
+.field select{text-align:left}
+.field.sw{grid-template-columns:minmax(0,1fr) auto}
+.field input[type=checkbox]{width:28px;height:28px;min-height:0;accent-color:var(--fire)}
+.two{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:8px;margin:8px 0}
+.two input{width:100%;min-height:44px;font-size:16px;background:var(--forest2);border:1px solid var(--line);border-radius:10px;padding:8px 10px}
+.empty{color:var(--muted);text-align:center;padding:28px 10px}
+.bar{height:8px;background:var(--forest2);border-radius:4px;overflow:hidden;margin:8px 0}
+.bar i{display:block;height:100%;background:var(--vest);width:0}
+#toast{position:fixed;left:50%;bottom:calc(var(--sb) + 150px);transform:translateX(-50%);z-index:60;background:#08170f;border:1px solid var(--line);padding:10px 16px;border-radius:12px;font-size:15px;max-width:90vw;text-align:center;opacity:0;transition:opacity .2s;pointer-events:none}
+#toast.on{opacity:1}
+.spin{display:inline-block;width:18px;height:18px;border:2px solid var(--line);border-top-color:var(--fire);border-radius:50%;animation:sp 0.8s linear infinite;vertical-align:-3px}
+@keyframes sp{to{transform:rotate(360deg)}}
+.leaflet-container{background:#173b30;font:13px var(--txt)}
+.lbl-mk{background:var(--forest);color:var(--ink);border:1px solid var(--line);border-radius:6px;padding:2px 6px;font:600 12px var(--txt);white-space:nowrap}
+@media (orientation:landscape) and (max-height:500px){.hud b{font-size:36px}.fix{width:72px;height:72px}.dock{padding-top:8px}.status{margin-bottom:6px}}
+</style>
+</head>
+<body>
+<video id="cam" playsinline muted autoplay></video>
+<div id="nocam" class="hidden"><p>Sin cámara: la mira igual funciona. Apunta con la parte trasera del teléfono, como si miraras a través de él.</p></div>
+
+<svg id="reticle" viewBox="-150 -150 300 300" aria-hidden="true">
+  <g class="sh"><line x1="-150" y1="0" x2="-14" y2="0"/><line x1="14" y1="0" x2="150" y2="0"/><line x1="0" y1="-150" x2="0" y2="-14"/><line x1="0" y1="14" x2="0" y2="150"/></g>
+  <g class="ln"><line x1="-150" y1="0" x2="-14" y2="0"/><line x1="14" y1="0" x2="150" y2="0"/><line x1="0" y1="-150" x2="0" y2="-14"/><line x1="0" y1="14" x2="0" y2="150"/>
+    <line x1="-60" y1="-6" x2="-60" y2="6"/><line x1="60" y1="-6" x2="60" y2="6"/><line x1="-110" y1="-6" x2="-110" y2="6"/><line x1="110" y1="-6" x2="110" y2="6"/>
+    <line x1="-6" y1="60" x2="6" y2="60"/><line x1="-6" y1="-60" x2="6" y2="-60"/></g>
+  <circle class="rg" r="9"/><circle r="1.6" fill="#fff"/>
+</svg>
+
+<header class="hud" aria-live="off">
+  <div><span class="lbl">Rumbo</span><b id="az">—</b><span id="card" class="card"></span></div>
+  <div class="el"><span class="lbl">Ángulo</span><b id="el">—</b></div>
+  <div class="mid"><span id="stab" class="chip"><i></i>Sensores</span></div>
+</header>
+
+<div id="guide" class="guide hidden">
+  <strong id="gName">—</strong>
+  <div class="gd" id="gDelta">—</div>
+  <small id="gInfo">—</small>
+</div>
+
+<div id="zoomwrap" class="zoom hidden"><input id="zoom" type="range" aria-label="Zoom de cámara"></div>
+
+<footer class="dock">
+  <div class="status">
+    <span id="sGps" class="chip"><i></i>GPS…</span>
+    <span id="sAlt" class="chip"><i></i>Cota…</span>
+    <span id="sCal" class="chip"><i></i>Sin calibrar</span>
+  </div>
+  <div class="row">
+    <button id="bCal" class="side" aria-label="Calibrar">
+      <svg viewBox="0 0 24 24"><path d="M3 20l6-11 4 6 3-4 5 9z"/><circle cx="17" cy="5" r="2"/></svg>Calibrar</button>
+    <button id="bFix" class="fix" disabled>Fijar</button>
+    <button id="bLog" class="side" aria-label="Bitácora">
+      <svg viewBox="0 0 24 24"><path d="M6 3h11l3 3v15H6z"/><path d="M9 9h8M9 13h8M9 17h5"/></svg>Bitácora</button>
+  </div>
+  <div class="row" style="margin-top:6px">
+    <button id="bCancel" class="side hidden" style="min-height:44px">Cancelar calibración</button>
+    <span></span>
+    <button id="bSet" class="side" style="min-height:44px">
+      <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M4.2 4.2l2.1 2.1M17.7 17.7l2.1 2.1M2 12h3M19 12h3M4.2 19.8l2.1-2.1M17.7 6.3l2.1-2.1"/></svg>Ajustes</button>
+  </div>
+</footer>
+
+<section id="start" class="start">
+  <svg class="art" viewBox="0 0 260 170" aria-hidden="true">
+    <defs><linearGradient id="sky" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#2c6b55"/><stop offset="1" stop-color="#0f2e25"/></linearGradient>
+      <linearGradient id="smk" x1="0" y1="1" x2="0" y2="0"><stop offset="0" stop-color="#ff7a45" stop-opacity=".9"/><stop offset=".35" stop-color="#c9c3b8" stop-opacity=".85"/><stop offset="1" stop-color="#e9e6df" stop-opacity="0"/></linearGradient></defs>
+    <rect width="260" height="170" rx="18" fill="url(#sky)"/>
+    <path d="M0 120 L40 92 L70 104 L112 70 L150 98 L188 84 L230 108 L260 96 V170 H0Z" fill="#1d4a3b"/>
+    <path d="M0 140 L50 118 L96 130 L140 112 L196 132 L260 120 V170 H0Z" fill="#163d31"/>
+    <path d="M176 90 C168 70 186 58 178 40 C172 26 186 16 182 4 L196 4 C200 18 190 28 196 42 C204 60 188 72 194 90Z" fill="url(#smk)"/>
+    <circle cx="185" cy="90" r="4" fill="#ff5a1f"/>
+    <path d="M24 158 L185 90" stroke="#ff5a1f" stroke-width="2" stroke-dasharray="5 5"/>
+    <g stroke="#fff" stroke-width="1.6"><line x1="185" y1="72" x2="185" y2="84"/><line x1="185" y1="96" x2="185" y2="108"/><line x1="167" y1="90" x2="179" y2="90"/><line x1="191" y1="90" x2="203" y2="90"/></g>
+    <circle cx="185" cy="90" r="9" fill="none" stroke="#ff5a1f" stroke-width="2"/>
+    <circle cx="24" cy="158" r="5" fill="#d8f84a"/>
+  </svg>
+  <h1>Visor de avistamiento</h1>
+  <p>Apunta la mira a la base de una columna de humo y el visor proyecta tu línea de vista sobre el terreno real para estimar dónde está.</p>
+  <ul>
+    <li>Coordenadas en grados y UTM, distancia con su margen y cota del punto.</li>
+    <li>Sector y localidad de referencia para reportar por radio.</li>
+    <li>Calibración con un volcán o cerro visible, bitácora y cruce de dos rumbos.</li>
+  </ul>
+  <p><small>Pide permiso para cámara y ubicación. Usa la cámara trasera; mantén el teléfono lejos de la camioneta y de la radio al medir.</small></p>
+  <div style="margin-top:auto;display:grid;gap:10px">
+    <button id="bStart" class="btn pri">Iniciar visor</button>
+    <small id="startMsg"></small>
+  </div>
+</section>
+
+<section id="sh-result" class="sheet" aria-label="Resultado">
+  <div class="sh-head"><h2>Punto estimado</h2><button class="x" data-close aria-label="Cerrar">✕</button></div>
+  <div class="sh-body" id="resBody"></div>
+</section>
+
+<section id="sh-cal" class="sheet" aria-label="Calibrar">
+  <div class="sh-head"><h2>Calibrar con un hito</h2><button class="x" data-close aria-label="Cerrar">✕</button></div>
+  <div class="sh-body">
+    <p class="note" style="margin-top:0">Elige un volcán, cerro o antena que veas claramente. Luego pon la mira justo en su cumbre y toca <b>Calibrar</b>. El visor calcula cuánto se desvía tu brújula y tu inclinación.</p>
+    <div id="calCur"></div>
+    <h3>Hitos cercanos</h3>
+    <div id="calList" class="list"><div class="empty">Buscando volcanes y cerros…</div></div>
+    <h3>Otro punto</h3>
+    <p class="note">Toca el mapa para marcar un hito propio (una antena, un repetidor) o escribe sus coordenadas.</p>
+    <div id="calMap" class="map" style="height:240px"></div>
+    <div class="two"><input id="cLat" inputmode="decimal" placeholder="Latitud (-41.1)"><input id="cLon" inputmode="decimal" placeholder="Longitud (-72.5)"></div>
+    <div class="two"><input id="cEle" inputmode="decimal" placeholder="Cota m (opcional)"><button id="cUse" class="btn sm">Usar este punto</button></div>
+  </div>
+</section>
+
+<section id="sh-log" class="sheet" aria-label="Bitácora">
+  <div class="sh-head"><h2>Bitácora</h2><button class="x" data-close aria-label="Cerrar">✕</button></div>
+  <div class="sh-body">
+    <p class="note" style="margin-top:0">Marca dos visuales tomadas desde lugares distintos para cruzar sus rumbos. Mientras más cerca de 90° se crucen, mejor.</p>
+    <div class="actions" style="margin-top:0">
+      <button id="lCross" class="btn lime" disabled>Cruzar rumbos</button>
+      <button id="lKml" class="btn">Exportar KML</button>
+    </div>
+    <div id="crossOut"></div>
+    <div id="logList" class="list"></div>
+    <div class="actions"><button id="lCsv" class="btn sm">Copiar CSV</button><button id="lDel" class="btn sm ghost">Borrar marcados</button></div>
+  </div>
+</section>
+
+<section id="sh-set" class="sheet" aria-label="Ajustes">
+  <div class="sh-head"><h2>Ajustes</h2><button class="x" data-close aria-label="Cerrar">✕</button></div>
+  <div class="sh-body">
+    <h3 style="margin-top:4px">Observador</h3>
+    <div class="field"><label for="sEye">Altura de ojos<small>Sobre el suelo, en metros</small></label><input id="sEye" type="number" step="0.1" inputmode="decimal"></div>
+    <div class="field"><label for="sExtra">Altura extra<small>Torre, techo o plataforma (m)</small></label><input id="sExtra" type="number" step="0.5" inputmode="decimal"></div>
+    <div class="field sw"><label for="sManH">Cota manual<small>Usa una cota conocida en vez del modelo de terreno</small></label><input id="sManH" type="checkbox"></div>
+    <div class="field" id="rowHMan"><label for="sHMan">Cota del suelo (m)</label><input id="sHMan" type="number" step="1" inputmode="decimal"></div>
+    <div class="field sw"><label for="sFixed">Posición fija<small>Para una torre o punto de observación conocido</small></label><input id="sFixed" type="checkbox"></div>
+    <div id="rowFixed"><div class="two"><input id="sFLat" inputmode="decimal" placeholder="Latitud"><input id="sFLon" inputmode="decimal" placeholder="Longitud"></div><button id="sHere" class="btn sm">Usar mi posición actual</button></div>
+
+    <h3>Cálculo</h3>
+    <div class="field"><label for="sRange">Alcance máximo<small>Kilómetros</small></label><input id="sRange" type="number" step="1" inputmode="decimal"></div>
+    <div class="field"><label for="sSigAz">Error de rumbo ±°<small>Ancho de la zona estimada</small></label><input id="sSigAz" type="number" step="0.1" inputmode="decimal"></div>
+    <div class="field"><label for="sSigEl">Error de ángulo ±°<small>Largo de la zona estimada</small></label><input id="sSigEl" type="number" step="0.1" inputmode="decimal"></div>
+    <div class="field"><label for="sK">Refracción (k)<small>0,13 es el valor estándar</small></label><input id="sK" type="number" step="0.01" inputmode="decimal"></div>
+    <div class="field"><label for="sZone">Huso UTM</label><select id="sZone"><option value="auto">Automático</option><option value="18">18 S</option><option value="19">19 S</option></select></div>
+    <div class="field sw"><label for="sCalEl">Calibrar también el ángulo<small>Corrige la inclinación con la cota del hito</small></label><input id="sCalEl" type="checkbox"></div>
+
+    <h3>Cálculo manual</h3>
+    <p class="note">Si mides con alidada, brújula o clinómetro, ingresa el rumbo verdadero y el ángulo vertical.</p>
+    <div class="two"><input id="mAz" inputmode="decimal" placeholder="Rumbo verdadero °"><input id="mEl" inputmode="decimal" placeholder="Ángulo ° (−2,5)"></div>
+    <button id="mGo" class="btn sm">Calcular</button>
+
+    <h3>Calibración</h3>
+    <div id="calInfo" class="note"></div>
+    <button id="calClear" class="btn sm">Borrar calibración</button>
+
+    <h3>Sin señal</h3>
+    <p class="note">Descarga el modelo de terreno alrededor de tu posición para calcular sin conexión. La app queda guardada en el teléfono.</p>
+    <div class="field"><label for="sRad">Radio a descargar<small>Kilómetros</small></label><input id="sRad" type="number" step="5" inputmode="decimal" value="25"></div>
+    <button id="dlDem" class="btn sm">Descargar terreno</button>
+    <div class="bar hidden" id="dlBar"><i></i></div><div class="note" id="dlMsg"></div>
+    <button id="bInstall" class="btn sm hidden">Instalar como app</button>
+
+    <h3>Diagnóstico</h3>
+    <div id="diag" class="note"></div>
+  </div>
+</section>
+
+<div id="toast" role="status"></div>
+
+<script src="leaflet.js"></script>
+<script src="decl.js"></script>
+<script src="geo.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
