@@ -1,0 +1,43 @@
+name: Descargar red vial
+
+on:
+  workflow_dispatch:
+    inputs:
+      regiones:
+        description: 'Regiones separadas por coma'
+        default: 'Los Lagos,Los Ríos'
+  push:
+    branches: [main]
+    paths:
+      - 'tools/build-vial.mjs'
+      - '.github/workflows/red-vial.yml'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: red-vial
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Descargar y dividir en celdas
+        run: node tools/build-vial.mjs
+        env:
+          REGIONES: ${{ github.event.inputs.regiones || 'Los Lagos,Los Ríos' }}
+      - name: Guardar en el repositorio
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add data/vial
+          if git diff --cached --quiet; then echo "Sin cambios"; exit 0; fi
+          git commit -m "Red vial descargada desde Vialidad MOP"
+          git pull --rebase origin main
+          git push origin main
