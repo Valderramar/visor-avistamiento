@@ -1,7 +1,7 @@
 /* Visor de avistamiento: interfaz, sensores, terreno, mapa y bitácora. */
 {
 'use strict';
-const VERSION = '1.9.0';
+const VERSION = '1.10.0';
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const parseNum = s => parseFloat(String(s ?? '').trim().replace('−', '-').replace(',', '.'));
@@ -716,7 +716,8 @@ function renderResult(res) {
   if (res.spread != null && res.spread > 1) h += '<div class="warnbox">El teléfono se movía al fijar (±' + esc(nf(res.spread, 1)) + '°). Apóyalo y vuelve a medir.</div>';
   h += '<div class="map" id="resMap"></div><div class="maptools"><button class="btn sm" id="baseT">' + (S.set.base === 'topo' ? 'Ver satélite' : 'Ver topográfico') + '</button>';
   if (res.hit) h += '<a class="btn sm" target="_blank" rel="noopener" href="https://www.google.com/maps/search/?api=1&query=' + res.hit.lat.toFixed(5) + ',' + res.hit.lon.toFixed(5) + '">Abrir en Google Maps</a>';
-  h += '</div>';
+  if (res.h0 != null) h += '<button class="btn sm" id="rCmp">Comparar con el punto real</button>';
+  h += '</div><div id="cmpBox"></div>';
   if (res.profile) h += '<h3>Perfil de la línea de vista</h3><div class="fig"><canvas id="prof"></canvas></div><p class="note" style="margin-top:4px">Verde: terreno. Naranjo: tu línea de vista con curvatura y refracción. Marcas: borde cercano y lejano de la zona.</p>';
   if (res.h0 != null) h += '<p class="note">Observador a ' + Math.round(res.h0) + ' m (suelo ' + Math.round(res.ground) + ' m por ' + esc(res.gSrc || 'DEM') + ' + ' + esc(nf(num('eye') + num('extra'), 1)) + ' m). Terreno: ' + esc(res.demSrc || '—') + '. Corrección: ' + esc(howText(res)) + '.</p>';
   h += '<div class="actions"><button class="btn" id="rCopy">Copiar reporte</button><button class="btn" id="rShare">Compartir</button>';
@@ -726,9 +727,60 @@ function renderResult(res) {
   $('#rShare').onclick = () => shareText(report(res));
   $('#rSave').onclick = () => saveEntry(res);
   $('#rNew').onclick = () => closeSheet();
+  if ($('#rCmp')) $('#rCmp').onclick = () => {
+    const m = maps.resMap; if (!m) return;
+    $('#rCmp').textContent = 'Toca el punto real en el mapa…';
+    toast('Toca en el mapa dónde está realmente el objetivo', 3000);
+    m.once('click', e => { $('#rCmp').textContent = 'Comparar con otro punto'; compareTruth(res, e.latlng.lat, e.latlng.lng); });
+  };
   $('#baseT').onclick = e => { S.set.base = S.set.base === 'topo' ? 'sat' : 'topo'; saveSet(); maps.resMap && maps.resMap.setBase(S.set.base); e.target.textContent = S.set.base === 'topo' ? 'Ver satélite' : 'Ver topográfico'; };
   if (res.hit && (res.sector || res.ref || res.road || res.secErr)) renderSector(res);
   setTimeout(() => { drawResultMap(res); const cv = $('#prof'); if (cv) { drawProfile(cv, res); new ResizeObserver(() => drawProfile(cv, res)).observe(cv); } }, 280);
+}
+
+/* ---------- Comparar con un punto conocido ---------- */
+async function compareTruth(res, lat, lon) {
+  const box = $('#cmpBox'); if (!box) return;
+  box.innerHTML = '<p class="note"><span class="spin"></span> Comparando con el punto real…</p>';
+  const m = maps.resMap;
+  if (S.cmpLayer) { S.cmpLayer.remove(); S.cmpLayer = null; }
+  if (m && typeof L !== 'undefined') {
+    S.cmpLayer = L.layerGroup().addTo(m);
+    if (res.hit) L.polyline([[res.hit.lat, res.hit.lon], [lat, lon]], { color: '#ffffff', weight: 2, dashArray: '4 4' }).addTo(S.cmpLayer);
+    L.circleMarker([lat, lon], { radius: 8, color: '#0f2e25', weight: 2, fillColor: '#ffffff', fillOpacity: 1 }).bindTooltip('Real', { permanent: true, direction: 'right', offset: [8, 0], className: 'lbl-mk' }).addTo(S.cmpLayer);
+  }
+  const o = res.obs, dT = Geo.distance(o.lat, o.lon, lat, lon), azT = Geo.bearing(o.lat, o.lon, lat, lon);
+  let hT = NaN; try { hT = (await elevAt(lat, lon)).h; } catch (e) { }
+  const expEl = isFinite(hT) ? Geo.expectedElevation(res.h0, hT, dT, res.k ?? num('k')) : null;
+  const eAz = signed(res.az - azT), eEl = expEl != null ? res.el - expEl : null;
+  const rows = [];
+  if (res.hit) {
+    const e = Geo.distance(res.hit.lat, res.hit.lon, lat, lon), along = res.hit.d - dT, lat2 = dT * Math.sin(eAz * Geo.D2R);
+    rows.push(['Error del punto', km(e) + ' (' + Math.round(e / dT * 100) + '% de la distancia)']);
+    rows.push(['A lo largo', along >= 0 ? km(along) + ' más lejos que el real' : km(-along) + ' más cerca que el real']);
+    rows.push(['Hacia el lado', km(Math.abs(lat2)) + (eAz >= 0 ? ' a la derecha del real' : ' a la izquierda del real')]);
+  }
+  rows.push(['Rumbo', 'medido ' + nf(res.az, 1) + '°, real ' + nf(azT, 1) + '°: error ' + sg(eAz, 1) + '°']);
+  if (eEl != null) rows.push(['Ángulo', 'medido ' + sg(res.el, 1) + '°, esperado ' + sg(expEl, 1) + '°: error ' + sg(eEl, 1) + '°']);
+  rows.push(['Distancia real', km(dT) + (isFinite(hT) ? ', cota ' + Math.round(hT) + ' m' : '')]);
+  box.innerHTML = '<div class="sector" style="border-color:var(--vest)"><dl class="refs">' + rows.map(([k, v]) => '<dt>' + esc(k) + '</dt><dd>' + esc(v) + '</dd>').join('') + '</dl>' +
+    (res.how === 'manual' ? '' : '<button class="btn lime sm" id="cmpCal" style="margin-top:12px;width:100%">Calibrar con este punto</button><p class="note" style="margin-bottom:0">Corrige el rumbo' + (S.set.calEl && eEl != null ? ' y el ángulo' : '') + ' para las próximas mediciones. Úsalo solo si estás seguro del punto real.</p>') + '</div>';
+  if ($('#cmpCal')) $('#cmpCal').onclick = () => applyTruthCal(res, eAz, S.set.calEl ? eEl : null, dT);
+}
+function applyTruthCal(res, eAz, eEl, dist) {
+  const dEl = eEl != null ? eEl : 0;
+  if (res.how === 'anchor') {
+    if (!S.anchor || !vehicle()) return toast('El ancla ya no está activa; vuelve a anclar y medir.');
+    S.anchor.dAz -= eAz; S.anchor.dEl = (S.anchor.dEl || 0) - dEl; S.anchor.t = Date.now(); S.anchor.name = 'punto conocido';
+  } else {
+    const dec = res.dec ?? declHere(res.obs);
+    const base = (res.how === 'cal' && S.cal) ? S.cal : { dAz: dec, dEl: 0 };
+    S.cal = { dAz: base.dAz - eAz, dEl: (base.dEl || 0) - dEl, name: 'punto conocido', t: Date.now(), dec, dist, src: activeSrc() };
+    store.set('visor.cal', S.cal);
+  }
+  if (navigator.vibrate) navigator.vibrate([30, 60, 30]);
+  toast('Calibrado con el punto conocido: rumbo ' + sg(-eAz, 1) + '°' + (dEl ? ', ángulo ' + sg(-dEl, 1) + '°' : '') + '. Vuelve a medir para comprobar.', 4200);
+  updStatus();
 }
 
 /* ---------- Calibración ---------- */
@@ -1084,5 +1136,5 @@ document.addEventListener('visibilitychange', () => { if (document.visibilitySta
 setInterval(checkUpdate, 10 * 60 * 1000);
 checkUpdate();
 vialIndex();
-window.__visor = { S, Geo, DEM, fix, compute, castRay, report, kml, vialidad };
+window.__visor = { S, Geo, DEM, fix, compute, castRay, report, kml, vialidad, compareTruth };
 }
