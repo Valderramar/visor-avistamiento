@@ -1,7 +1,7 @@
 /* Visor de avistamiento: interfaz, sensores, terreno, mapa y bitácora. */
 {
 'use strict';
-const VERSION = '1.11.0';
+const VERSION = '1.12.0';
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const parseNum = s => parseFloat(String(s ?? '').trim().replace('−', '-').replace(',', '.'));
@@ -17,7 +17,7 @@ const store = {
   get(k, d) { try { const v = localStorage.getItem(k); return v ? JSON.parse(v) : d; } catch (e) { return d; } },
   set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) { /* sin almacenamiento */ } }
 };
-const DEF = { eye: 1.6, extra: 0, range: 30, sigAz: 2, sigEl: 0.5, k: 0.13, zone: 'auto', manH: false, hMan: '', fixed: false, fLat: '', fLon: '', calEl: true, base: 'topo', src: 'auto', rumbo: 'brujula' };
+const DEF = { eye: 1.6, extra: 0, range: 30, sigAz: 2, sigEl: 0.5, k: 0.13, zone: 'auto', manH: false, hMan: '', fixed: false, fLat: '', fLon: '', calEl: true, base: 'topo', src: 'auto', rumbo: 'brujula', autoDl: true };
 const S = {
   set: Object.assign({}, DEF, store.get('visor.set', {})), cal: store.get('visor.cal', null), log: store.get('visor.log', []), tilt: store.get('visor.tilt', null),
   pos: null, buf: { q: [], e: [], g: [] }, lastT: { q: 0, e: 0, g: 0 }, anchor: null, track: [], src: '', evOn: false, qOn: false, mode: 'fix', target: null, ground: null, groundAt: null,
@@ -102,6 +102,35 @@ const OM = {
     return out;
   }
 };
+/* Guarda teselas en el teléfono (service worker) sin decodificarlas, para usarlas sin señal. */
+DEM.warm = function (x, y) { return fetch(this.url(this.z, x, y), { mode: 'cors' }).then(r => r.ok).catch(() => false); };
+function demTilesAround(lat, lon, r) {
+  const n1 = Geo.destination(lat, lon, 0, r), s1 = Geo.destination(lat, lon, 180, r), e1 = Geo.destination(lat, lon, 90, r), w1 = Geo.destination(lat, lon, 270, r);
+  const [x0, y0] = Geo.tileXY(n1[0], w1[1], DEM.z), [x1, y1] = Geo.tileXY(s1[0], e1[1], DEM.z), list = [];
+  for (let x = Math.floor(x0); x <= Math.floor(x1); x++) for (let y = Math.floor(y0); y <= Math.floor(y1); y++) list.push([x, y]);
+  return list;
+}
+async function warmAll(list, onStep) {
+  let done = 0, fail = 0; const total = list.length, q = list.slice();
+  const worker = async () => { while (q.length) { const [x, y] = q.shift(); if (!(await DEM.warm(x, y))) fail++; done++; if (onStep) onStep(done, total); } };
+  await Promise.all([1, 2, 3, 4].map(worker));
+  return { total, fail };
+}
+/* Precarga automática: con señal, guarda el terreno y la red vial alrededor (radio = alcance) cada vez que te mueves 5 km. */
+let preAt = null, preBusy = false;
+async function autoPrefetch() {
+  if (!S.set.autoDl || preBusy || navigator.onLine === false) return;
+  const o = observer(); if (!o) return;
+  if (preAt && Geo.distance(o.lat, o.lon, preAt.lat, preAt.lon) < 5000) return;
+  preBusy = true;
+  try {
+    const r = Math.min(40, Math.max(10, num('range'))) * 1000;
+    const { fail } = await warmAll(demTilesAround(o.lat, o.lon, r));
+    try { const idx = await vialIndex(); if (idx) await Promise.all(vialKeys(idx, o.lat, o.lon, r).map(k => vialCell(idx, k).catch(() => { }))); } catch (e) { }
+    if (!fail) { preAt = { lat: o.lat, lon: o.lon, t: Date.now(), r }; S.preAt = preAt; }
+  } finally { preBusy = false; }
+}
+addEventListener('online', () => { preAt = null; autoPrefetch(); });
 async function elevAt(lat, lon) {
   const [h] = await DEM.heights([[lat, lon]]);
   if (isFinite(h)) return { h, src: 'DEM' };
@@ -111,13 +140,19 @@ async function elevAt(lat, lon) {
 async function castRay(o, h0, az, el, maxD, k) {
   let pts = Geo.profilePoints(o.lat, o.lon, az, maxD, 15);
   let H = await DEM.heights(pts.map(p => p.p)), src = 'Terrarium ~30 m';
+  let cover = maxD;
   if (H.filter(h => !isFinite(h)).length > H.length * 0.02) {
-    pts = Geo.profilePoints(o.lat, o.lon, az, maxD, 90);
-    try { H = await OM.heights(pts.map(p => p.p)); src = 'Copernicus 90 m (Open-Meteo)'; }
-    catch (e) { throw new Error('Sin conexión y sin terreno descargado para esta zona. Descárgalo en Ajustes cuando tengas señal.'); }
+    const pts2 = Geo.profilePoints(o.lat, o.lon, az, maxD, 90);
+    try { H = await OM.heights(pts2.map(p => p.p)); pts = pts2; src = 'Copernicus 90 m (Open-Meteo)'; }
+    catch (e) {
+      /* Sin señal: se usa el terreno guardado hasta donde alcance (sin huecos) y se avisa. */
+      const gap = H.findIndex((h, i) => !isFinite(h) && pts[i].d > 0);
+      if (gap <= 1) throw new Error('Sin señal y sin terreno guardado en esa dirección. Con señal, la app lo guarda sola; también puedes descargarlo en Ajustes → Sin señal.');
+      pts = pts.slice(0, gap); H = H.slice(0, gap); cover = pts[pts.length - 1].d; src = 'Terrarium ~30 m (guardado, hasta ' + km(cover) + ')';
+    }
   }
   S.demSrc = src;
-  return { pts, H, src, hit: Geo.intersectProfile(pts, H, h0, el, k, 60) };
+  return { pts, H, src, cover, hit: Geo.intersectProfile(pts, H, h0, el, k, 60) };
 }
 
 /* ---------- Sensores ---------- */
@@ -202,6 +237,7 @@ function startGPS() {
     S.track.push({ t: Date.now(), lat: c.latitude, lon: c.longitude, hd: c.heading, sp: c.speed });
     while (S.track.length && Date.now() - S.track[0].t > 8000) S.track.shift();
     updGround();
+    autoPrefetch();
   }, e => { S.gpsErr = e.code === 1 ? 'Permiso de ubicación denegado' : 'Sin señal GPS'; }, { enableHighAccuracy: true, maximumAge: 3000, timeout: 30000 });
 }
 function observer() {
@@ -344,7 +380,9 @@ async function compute(res) {
   const center = await castRay(o, res.h0, res.az, res.el, maxD, k);
   res.demSrc = center.src;
   res.profile = { d: center.pts.map(p => p.d), H: center.H };
-  const hz = horizon(center, res.h0, k);
+  res.cover = center.cover;
+  const partial = center.cover < maxD - 1;
+  const hz = partial ? null : horizon(center, res.h0, k);
   if (center.hit) { const p = Geo.destination(o.lat, o.lon, res.az, center.hit.d); res.hit = { lat: p[0], lon: p[1], d: center.hit.d, h: center.hit.h }; }
   else if (hz) {
     /* La mira quedó sobre el terreno: se usa como referencia el horizonte (línea de cumbres) en ese rumbo. */
@@ -369,6 +407,7 @@ async function compute(res) {
     res.far = rays[1].hit ? rays[1].hit.d : null;
     if (res.hit && res.far == null) res.farHz = Math.max(hzOf(rays[1]), res.hit.d);
   }
+  if (!res.hit && partial) res.poly = null;
 }
 /* Horizonte visible en un rumbo: el punto del terreno con mayor ángulo de elevación desde el observador. */
 function horizon(r, h0, k) {
@@ -643,7 +682,7 @@ function drawResultMap(res) {
   const m = makeMap('resMap'); if (!m) return;
   const o = res.obs, pts = [[o.lat, o.lon]];
   if (res.poly) { L.polygon(res.poly, { color: '#ff5a1f', weight: 1.5, fillColor: '#ff5a1f', fillOpacity: 0.22 }).addTo(m); pts.push(...res.poly); }
-  const endD = res.hit ? (res.hit.kind === 'horizonte' ? (res.behind || res.hit.d + 500) : (res.far || res.farHz || res.maxD)) : res.maxD, end = Geo.destination(o.lat, o.lon, res.az, endD);
+  const endD = res.hit ? (res.hit.kind === 'horizonte' ? (res.behind || res.hit.d + 500) : (res.far || res.farHz || res.maxD)) : Math.min(res.maxD, res.cover || res.maxD), end = Geo.destination(o.lat, o.lon, res.az, endD);
   if (res.hit) {
     L.polyline([[o.lat, o.lon], [res.hit.lat, res.hit.lon]], { color: '#ff5a1f', weight: 3 }).addTo(m);
     L.polyline([[res.hit.lat, res.hit.lon], end], { color: '#ff5a1f', weight: 2, dashArray: '6 6' }).addTo(m);
@@ -697,8 +736,10 @@ function renderResult(res) {
   const b = $('#resBody');
   let h = '';
   if (res.err) h += '<div class="warnbox">' + esc(res.err) + '</div>';
-  else if (!res.hit) h += '<div class="warnbox">La línea de vista no toca el terreno dentro de ' + esc(km(res.maxD || num('range') * 1000)) + '. Puede que apuntaras sobre el horizonte o a la columna en vez de su base. Igual puedes guardar el rumbo para cruzarlo con otra visual.</div>';
+  else if (!res.hit && !(res.cover != null && res.cover < (res.maxD || 0) - 1)) h += '<div class="warnbox">La línea de vista no toca el terreno dentro de ' + esc(km(res.maxD || num('range') * 1000)) + '. Puede que apuntaras sobre el horizonte o a la columna en vez de su base. Igual puedes guardar el rumbo para cruzarlo con otra visual.</div>';
   const isHz = res.hit && res.hit.kind === 'horizonte';
+  if (!res.err && res.cover != null && res.cover < (res.maxD || 0) - 1 && !res.hit) h += '<div class="warnbox">Sin señal: el terreno guardado en ese rumbo llega solo hasta ' + esc(km(res.cover)) + ' y la línea de vista no toca el suelo antes. Guarda el rumbo para cruzarlo, o mide de nuevo cuando haya señal. Con señal, la app guarda sola el terreno de tu zona.</div>';
+  else if (!res.err && res.cover != null && res.cover < (res.maxD || 0) - 1) h += '<p class="note">Calculado sin señal con el terreno guardado (hasta ' + esc(km(res.cover)) + ' en ese rumbo).</p>';
   if (isHz) h += '<div class="warnbox">La mira quedó ' + esc(nf(Math.max(0, res.above), 1)) + '° por encima del terreno, así que no se puede fijar la base. Como referencia uso el <b>horizonte en ese rumbo</b>: la línea de cumbres a ' + esc(km(res.hit.d)) + '. El foco estaría ahí o detrás' + (res.behind ? ', hasta ' + esc(km(res.behind)) + ' (último terreno en ese rumbo)' : '') + '. Para precisarlo, apunta a la base del humo o cruza con otra visual.</div>';
   if (res.hit) {
     h += '<div class="sub">' + (isHz ? 'Horizonte en ese rumbo (WGS84)' : 'Coordenadas WGS84') + '</div><div class="big">' + esc(Geo.toDMS(res.hit.lat, 'N', 'S')) + '<br>' + esc(Geo.toDMS(res.hit.lon, 'E', 'W')) + '</div>';
@@ -1017,7 +1058,7 @@ function delMarked() {
 
 /* ---------- Ajustes ---------- */
 const BINDS = [['sRumbo', 'rumbo'], ['sSrc', 'src'], ['sEye', 'eye'], ['sExtra', 'extra'], ['sHMan', 'hMan'], ['sFLat', 'fLat'], ['sFLon', 'fLon'], ['sRange', 'range'], ['sSigAz', 'sigAz'], ['sSigEl', 'sigEl'], ['sK', 'k'], ['sZone', 'zone']];
-const CHECKS = [['sManH', 'manH'], ['sFixed', 'fixed'], ['sCalEl', 'calEl']];
+const CHECKS = [['sManH', 'manH'], ['sFixed', 'fixed'], ['sCalEl', 'calEl'], ['sAutoDl', 'autoDl']];
 function fillSet() {
   renderTilt();
   BINDS.forEach(([id, k]) => { $('#' + id).value = S.set[k]; });
@@ -1035,6 +1076,7 @@ function renderDiag() {
     'Posición: ' + (o ? ll(o.lat, o.lon) + (o.fixed ? ' (fija)' : ' ±' + Math.round(o.acc) + ' m') : (S.gpsErr || 'esperando')),
     'Declinación WMM2025: ' + sg(declHere(o), 2) + '°',
     'Terreno: ' + S.demSrc,
+    'Terreno guardado automáticamente: ' + (!S.set.autoDl ? 'desactivado' : preAt ? 'radio ' + Math.round(preAt.r / 1000) + ' km alrededor de ' + ll(preAt.lat, preAt.lon) + ' (' + fmtT(preAt.t) + ')' : 'pendiente (necesita señal y GPS)'),
     'Red vial descargada: ' + (VL.idx ? VL.idx.regions.map(g => g.name).join(', ') + ' (' + VL.idx.cells.length + ' celdas, ' + VL.idx.date.slice(0, 10) + ')' : 'no disponible, se consulta en línea'),
     'Modo app: ' + (matchMedia('(display-mode: standalone)').matches ? 'instalada' : 'navegador') + (navigator.serviceWorker && navigator.serviceWorker.controller ? ' · disponible sin señal' : '')
   ];
@@ -1061,18 +1103,12 @@ $('#calClear').addEventListener('click', () => { S.cal = null; store.set('visor.
 $('#dlDem').addEventListener('click', async () => {
   const o = observer(); if (!o) return toast('Esperando posición GPS…');
   const r = Math.min(60, Math.max(5, parseNum($('#sRad').value) || 25)) * 1000;
-  const n1 = Geo.destination(o.lat, o.lon, 0, r), s1 = Geo.destination(o.lat, o.lon, 180, r), e1 = Geo.destination(o.lat, o.lon, 90, r), w1 = Geo.destination(o.lat, o.lon, 270, r);
-  const [x0, y0] = Geo.tileXY(n1[0], w1[1], DEM.z), [x1, y1] = Geo.tileXY(s1[0], e1[1], DEM.z);
-  const list = [];
-  for (let x = Math.floor(x0); x <= Math.floor(x1); x++) for (let y = Math.floor(y0); y <= Math.floor(y1); y++) list.push([x, y]);
   const bar = $('#dlBar'), msg = $('#dlMsg'); bar.classList.remove('hidden');
-  let done = 0, fail = 0;
-  const worker = async () => { while (list.length) { const [x, y] = list.shift(); const f = await DEM.load(x, y); if (!f) fail++; done++; bar.firstElementChild.style.width = (done / total * 100) + '%'; msg.textContent = done + ' de ' + total + ' teselas'; } };
-  const total = list.length;
-  await Promise.all([1, 2, 3, 4, 5, 6].map(worker));
+  const { total, fail } = await warmAll(demTilesAround(o.lat, o.lon, r), (d, t) => { bar.firstElementChild.style.width = (d / t * 100) + '%'; msg.textContent = d + ' de ' + t + ' teselas'; });
   let roads = 0;
   try { const idx = await vialIndex(); if (idx) { const ks = vialKeys(idx, o.lat, o.lon, r); await Promise.all(ks.map(k => vialCell(idx, k).catch(() => { }))); roads = ks.length; } } catch (e) { }
   msg.textContent = (fail ? 'Listo, pero ' + fail + ' teselas de terreno fallaron. Reintenta con mejor señal.' : 'Terreno descargado: ' + total + ' teselas, radio ' + Math.round(r / 1000) + ' km.') + (roads ? ' Red vial: ' + roads + ' celdas.' : '');
+  if (!fail) preAt = { lat: o.lat, lon: o.lon, t: Date.now(), r };
 });
 let installEv = null;
 addEventListener('beforeinstallprompt', e => { e.preventDefault(); installEv = e; $('#bInstall').classList.remove('hidden'); });
@@ -1172,5 +1208,5 @@ document.addEventListener('visibilitychange', () => { if (document.visibilitySta
 setInterval(checkUpdate, 10 * 60 * 1000);
 checkUpdate();
 vialIndex();
-window.__visor = { S, Geo, DEM, fix, compute, castRay, report, kml, vialidad, compareTruth };
+window.__visor = { S, Geo, DEM, autoPrefetch, fix, compute, castRay, report, kml, vialidad, compareTruth };
 }

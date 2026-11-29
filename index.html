@@ -301,7 +301,8 @@ h3{font:700 20px/1.2 var(--num);margin:22px 0 8px}
     <button id="calClear" class="btn sm">Borrar calibración</button>
 
     <h3>Sin señal</h3>
-    <p class="note">Descarga el modelo de terreno alrededor de tu posición para calcular sin conexión. La app queda guardada en el teléfono.</p>
+    <div class="field sw"><label for="sAutoDl">Guardar terreno automáticamente<small>Con señal, guarda el terreno y la red vial alrededor de ti (radio = alcance) cada vez que te mueves 5 km</small></label><input id="sAutoDl" type="checkbox"></div>
+    <p class="note">También puedes descargar ahora un radio mayor antes de salir a una zona sin cobertura.</p>
     <div class="field"><label for="sRad">Radio a descargar<small>Kilómetros</small></label><input id="sRad" type="number" step="5" inputmode="decimal" value="25"></div>
     <button id="dlDem" class="btn sm">Descargar terreno</button>
     <div class="bar hidden" id="dlBar"><i></i></div><div class="note" id="dlMsg"></div>
