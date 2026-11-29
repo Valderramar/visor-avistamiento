@@ -1,7 +1,7 @@
 /* Visor de avistamiento: interfaz, sensores, terreno, mapa y bitácora. */
 {
 'use strict';
-const VERSION = '1.3.0';
+const VERSION = '1.4.0';
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const parseNum = s => parseFloat(String(s ?? '').trim().replace('−', '-').replace(',', '.'));
@@ -374,7 +374,7 @@ function roadInfo(lat, lon, ways, miles) {
   }
   if (!best) return null;
   const { d, Q, t } = best, L = Math.hypot(best.u[0], best.u[1]), u = [best.u[0] / L, best.u[1] / L];
-  const r = { name: best.nm, d };
+  const r = { name: best.nm, d, src: 'OpenStreetMap' };
   if (d >= 25) r.side = SIDE[card8(Math.atan2(-Q[0], -Q[1]) * Geo.R2D)];
   const oneway = t.oneway === 'yes' || t.oneway === '1' || t.oneway === '-1' || (t.highway === 'motorway' && t.oneway !== 'no');
   let dir = oneway ? (t.oneway === '-1' ? [-u[0], -u[1]] : u) : ((u[0] * -Q[1] - u[1] * -Q[0]) < 0 ? u : [-u[0], -u[1]]);
@@ -392,6 +392,48 @@ function roadInfo(lat, lon, ways, miles) {
   if (r.km == null && ms.length) { const m = ms.sort((a, b) => Math.abs(a.s) - Math.abs(b.s))[0]; if (Math.abs(m.s) < 1500) { r.kmNear = m.k; r.kmNearD = Math.abs(m.s); } }
   return r;
 }
+/* Red Vial de la Dirección de Vialidad (MOP): kilometraje oficial (M por vértice, en metros) y calzada. */
+const VIAL_URL = 'https://services.arcgis.com/r7t1P5pnkoOLRdhr/ArcGIS/rest/services/Red_Vial/FeatureServer/0/query';
+const rolWeight = r => /^ruta\s*\d/i.test(r) ? 3 : /^[A-Z]-\d{1,2}$/i.test(r) ? 2 : /^[A-Z]-\d{3}$/i.test(r) ? 1.5 : 1;
+const rolName = r => /^ruta/i.test(r) ? r.replace(/^ruta/i, 'Ruta') : 'Ruta ' + r;
+async function vialidad(lat, lon) {
+  const q = { geometry: lon + ',' + lat, geometryType: 'esriGeometryPoint', inSR: 4326, distance: 2500, units: 'esriSRUnit_Meter', outFields: 'ROL,NOMBRE_CAMINO,CALZADA,KM_I,KM_F', returnM: true, outSR: 4326, geometryPrecision: 6, maxAllowableOffset: 0.00005, f: 'json' };
+  let j = await (await fetch(VIAL_URL + '?' + new URLSearchParams(q))).json();
+  if (j.error) { delete q.maxAllowableOffset; j = await (await fetch(VIAL_URL + '?' + new URLSearchParams(q))).json(); }
+  if (j.error || !j.features) throw new Error('vialidad');
+  const c = Math.cos(lat * Geo.D2R), E = (x, y) => [(x - lon) * Geo.D2R * Geo.R * c, (y - lat) * Geo.D2R * Geo.R];
+  let best = null;
+  for (const f of j.features) {
+    const a = f.attributes || {}, rol = String(a.ROL || '').trim();
+    if (!rol || /^S\/R/i.test(rol) || !f.geometry) continue;
+    const w = rolWeight(rol);
+    for (const path of f.geometry.paths || []) {
+      let acc = 0; const lens = [0];
+      for (let i = 0; i < path.length - 1; i++) { acc += Math.hypot(...E(path[i + 1][0], path[i + 1][1]).map((v, k) => v - E(path[i][0], path[i][1])[k])); lens.push(acc); }
+      for (let i = 0; i < path.length - 1; i++) {
+        const A = E(path[i][0], path[i][1]), B = E(path[i + 1][0], path[i + 1][1]), ux = B[0] - A[0], uy = B[1] - A[1], L2 = ux * ux + uy * uy;
+        if (!L2) continue;
+        const t = Math.max(0, Math.min(1, -(A[0] * ux + A[1] * uy) / L2)), Q = [A[0] + t * ux, A[1] + t * uy], d = Math.hypot(Q[0], Q[1]);
+        if (best && d / w >= best.score) continue;
+        const mA = path[i][2], mB = path[i + 1][2];
+        let m = (isFinite(mA) && isFinite(mB)) ? mA + t * (mB - mA) : NaN;
+        if (!isFinite(m) && acc > 0) m = a.KM_I + (a.KM_F - a.KM_I) * ((lens[i] + t * Math.sqrt(L2)) / acc);
+        const inc = (isFinite(mA) && isFinite(mB) && mB !== mA) ? Math.sign(mB - mA) : Math.sign((a.KM_F || 0) - (a.KM_I || 0)) || 1;
+        best = { score: d / w, d, Q, v: [ux * inc, uy * inc], m, rol, desc: String(a.NOMBRE_CAMINO || '').replace(/^-$/, ''), cz: String(a.CALZADA || '') };
+      }
+    }
+  }
+  if (!best || best.d > 2500) return null;
+  const { d, Q } = best, L = Math.hypot(best.v[0], best.v[1]), v = [best.v[0] / L, best.v[1] / L];
+  const r = { name: rolName(best.rol), desc: best.desc, d, src: 'Vialidad MOP' };
+  if (isFinite(best.m)) r.km = best.m / 1000;
+  if (d >= 25) r.side = SIDE[card8(Math.atan2(-Q[0], -Q[1]) * Geo.R2D)];
+  const cz = best.cz.toUpperCase();
+  const dir = cz.startsWith('D') ? v : cz.startsWith('I') ? [-v[0], -v[1]] : ((v[0] * -Q[1] - v[1] * -Q[0]) < 0 ? v : [-v[0], -v[1]]);
+  r.sentido = Math.abs(dir[1]) >= Math.abs(dir[0]) ? (dir[1] < 0 ? 'norte–sur' : 'sur–norte') : (dir[0] > 0 ? 'poniente–oriente' : 'oriente–poniente');
+  r.doble = cz.startsWith('D') || cz.startsWith('I');
+  return r;
+}
 async function osmRefs(lat, lon) {
   const els = await overpass(`[out:json][timeout:25];(node(around:25000,${lat},${lon})[place~"^(city|town|village|hamlet|locality|isolated_dwelling)$"][name];node(around:5000,${lat},${lon})[highway=milestone];);out body;way(around:2500,${lat},${lon})[highway~"^(motorway|trunk|primary|secondary|tertiary|unclassified)$"];out tags geom;`);
   const xs = els.filter(e => e.type === 'node' && e.tags && e.tags.place).map(e => ({ name: e.tags.name, place: e.tags.place, lat: e.lat, lon: e.lon, d: Geo.distance(e.lat, e.lon, lat, lon), dir: Geo.cardinal(Geo.bearing(e.lat, e.lon, lat, lon)) })).sort((a, b) => a.d - b.d);
@@ -401,19 +443,20 @@ async function osmRefs(lat, lon) {
   return near || road ? { near, major: major && major !== near ? major : null, road } : null;
 }
 async function enrich(res) {
-  const [a, b] = await Promise.allSettled([nominatim(res.hit.lat, res.hit.lon), osmRefs(res.hit.lat, res.hit.lon)]);
+  const [a, b, v] = await Promise.allSettled([nominatim(res.hit.lat, res.hit.lon), osmRefs(res.hit.lat, res.hit.lon), vialidad(res.hit.lat, res.hit.lon)]);
   if (a.status === 'fulfilled') res.sector = a.value;
   if (b.status === 'fulfilled' && b.value) res.ref = b.value;
-  res.secErr = a.status !== 'fulfilled' && b.status !== 'fulfilled';
+  res.road = (v.status === 'fulfilled' && v.value) ? v.value : (res.ref && res.ref.road) || null;
+  res.secErr = a.status !== 'fulfilled' && b.status !== 'fulfilled' && !res.road;
   const e = S.log.find(x => x.id === res.id);
-  if (e) { e.sector = res.sector; e.ref = res.ref; saveLog(); }
+  if (e) { e.sector = res.sector; e.ref = res.ref; e.road = res.road; saveLog(); }
 }
 const refLine = r => 'A ' + km(r.d) + ' al ' + r.dir + ' de ' + r.name + ' (' + (PLACE[r.place] || r.place) + ')';
 const roadLine = r => {
   const p = [r.name];
   if (r.km != null) p.push('km ' + nf(r.km, 1)); else if (r.kmNear != null) p.push('cerca del km ' + nf(r.kmNear, 0) + ' (a ' + km(r.kmNearD) + ')');
   p.push(r.side ? 'costado ' + r.side + ' a ' + km(r.d) : 'sobre la ruta');
-  p.push('calzada sentido ' + r.sentido);
+  p.push((r.doble === false ? 'pista' : 'calzada') + ' sentido ' + r.sentido);
   return p.join(' · ');
 };
 const dms = (lat, lon) => Geo.toDMS(lat, 'N', 'S') + ' ' + Geo.toDMS(lon, 'E', 'O');
@@ -426,8 +469,8 @@ function renderSector(res) {
   if (res.ref) {
     if (res.ref.near) h += '<div style="margin-top:6px">' + esc(refLine(res.ref.near)) + '</div>';
     if (res.ref.major) h += '<div>' + esc(refLine(res.ref.major)) + '</div>';
-    if (res.ref.road) h += '<div style="margin-top:6px;padding-top:6px;border-top:1px solid var(--line)"><b style="font-size:16px">' + esc(roadLine(res.ref.road)) + '</b></div>';
   }
+  if (res.road) h += '<div style="margin-top:6px;padding-top:6px;border-top:1px solid var(--line)"><b style="font-size:16px">' + esc(roadLine(res.road)) + '</b>' + (res.road.desc ? '<div class="sub">' + esc(res.road.desc) + '</div>' : '') + '<div class="sub">Fuente: ' + esc(res.road.src || 'OpenStreetMap') + '</div></div>';
   box.innerHTML = h;
 }
 function howText(res) {
@@ -449,8 +492,8 @@ function report(res) {
     if (res.ref) {
       if (res.ref.near) out.push('Ref.: ' + refLine(res.ref.near));
       if (res.ref.major) out.push('Ref.: ' + refLine(res.ref.major));
-      if (res.ref.road) out.push('Ruta: ' + roadLine(res.ref.road));
     }
+    if (res.road) out.push('Ruta: ' + roadLine(res.road));
     out.push('Mapa: https://www.google.com/maps/search/?api=1&query=' + res.hit.lat.toFixed(5) + ',' + res.hit.lon.toFixed(5));
   } else out.push('Sin punto sobre el terreno: solo rumbo.');
   out.push('Corrección: ' + howText(res));
@@ -466,7 +509,7 @@ async function shareText(t) {
 }
 function saveEntry(res) {
   if (S.log.some(x => x.id === res.id)) return toast('Ya está en la bitácora');
-  const e = { id: res.id, t: res.t, obs: res.obs, az: res.az, el: res.el, how: res.how, dec: res.dec, calName: res.calName, ground: res.ground, h0: res.h0, hit: res.hit || null, near: res.near ?? null, far: res.far ?? null, maxD: res.maxD, poly: res.poly || null, sector: res.sector || null, ref: res.ref || null };
+  const e = { id: res.id, t: res.t, obs: res.obs, az: res.az, el: res.el, how: res.how, dec: res.dec, calName: res.calName, ground: res.ground, h0: res.h0, hit: res.hit || null, near: res.near ?? null, far: res.far ?? null, maxD: res.maxD, poly: res.poly || null, sector: res.sector || null, ref: res.ref || null, road: res.road || null };
   S.log.unshift(e); saveLog(); toast('Guardado en la bitácora');
 }
 
@@ -578,7 +621,7 @@ function renderResult(res) {
   $('#rSave').onclick = () => saveEntry(res);
   $('#rNew').onclick = () => closeSheet();
   $('#baseT').onclick = e => { S.set.base = S.set.base === 'topo' ? 'sat' : 'topo'; saveSet(); maps.resMap && maps.resMap.setBase(S.set.base); e.target.textContent = S.set.base === 'topo' ? 'Ver satélite' : 'Ver topográfico'; };
-  if (res.hit && (res.sector || res.ref || res.secErr)) renderSector(res);
+  if (res.hit && (res.sector || res.ref || res.road || res.secErr)) renderSector(res);
   setTimeout(() => { drawResultMap(res); const cv = $('#prof'); if (cv) { drawProfile(cv, res); new ResizeObserver(() => drawProfile(cv, res)).observe(cv); } }, 280);
 }
 

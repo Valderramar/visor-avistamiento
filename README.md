@@ -10,6 +10,7 @@ App web (PWA) para Android que estima dónde está una columna de humo. Apuntas 
 - Entrega las coordenadas WGS84 (decimal y GMS), las UTM (huso automático o forzado 18S/19S), la distancia con su margen, la cota y el desnivel.
 - Dibuja una zona de incertidumbre según el error de rumbo y de ángulo que configures.
 - Busca el sector (Nominatim) y las localidades más cercanas (Overpass) para el reporte por radio: "A 3,2 km al NE de …".
+- Referencia vial con el kilometraje oficial de la Red Vial de Vialidad (MOP): rol, km, costado y calzada por sentido. Si no responde, usa los caminos y los hitos de OpenStreetMap.
 - Calibra con volcanes y cerros cercanos (OpenStreetMap) o con un punto propio marcado en el mapa.
 - Guarda una bitácora en el teléfono y cruza dos rumbos tomados desde lugares distintos. Exporta a KML y CSV.
 - Funciona sin señal una vez instalada, si antes descargaste el terreno de la zona (Ajustes → Sin señal).
@@ -34,5 +35,6 @@ App web (PWA) para Android que estima dónde está una columna de humo. Apuntas 
 - Elevación: Terrain Tiles en AWS (Mapzen/Tilezen; SRTM, GMTED, ETOPO1 y otros) y Open-Meteo Elevation API (Copernicus DEM GLO-90).
 - Mapas: © OpenStreetMap contributors, © OpenTopoMap (CC-BY-SA), imágenes Esri World Imagery.
 - Geocodificación: Nominatim y Overpass API (datos © OpenStreetMap, ODbL).
+- Red vial y kilometraje: Dirección de Vialidad, MOP (servicio Red_Vial publicado en ArcGIS Online por Esri Chile, actualización a noviembre de 2021).
 - Declinación magnética: World Magnetic Model 2025 (NOAA/BGS).
 - Mapa interactivo: Leaflet 1.9.4.
