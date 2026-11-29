@@ -1,7 +1,7 @@
 /* Visor de avistamiento: interfaz, sensores, terreno, mapa y bitácora. */
 {
 'use strict';
-const VERSION = '1.8.0';
+const VERSION = '1.9.0';
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const parseNum = s => parseFloat(String(s ?? '').trim().replace('−', '-').replace(',', '.'));
@@ -342,13 +342,48 @@ async function compute(res) {
   const center = await castRay(o, res.h0, res.az, res.el, maxD, k);
   res.demSrc = center.src;
   res.profile = { d: center.pts.map(p => p.d), H: center.H };
+  const hz = horizon(center, res.h0, k);
   if (center.hit) { const p = Geo.destination(o.lat, o.lon, res.az, center.hit.d); res.hit = { lat: p[0], lon: p[1], d: center.hit.d, h: center.hit.h }; }
+  else if (hz) {
+    /* La mira quedó sobre el terreno: se usa como referencia el horizonte (línea de cumbres) en ese rumbo. */
+    const p = Geo.destination(o.lat, o.lon, res.az, hz.d);
+    res.hit = { lat: p[0], lon: p[1], d: hz.d, h: hz.h, kind: 'horizonte' };
+    res.above = res.el - hz.ang;
+    res.behind = lastLand(center, hz.d);
+  }
   const combos = [[-sa, se], [0, se], [sa, se], [sa, 0], [sa, -se], [0, -se], [-sa, -se], [-sa, 0]];
   const rays = [];
   for (const [da, de] of combos) rays.push(await castRay(o, res.h0, res.az + da, res.el + de, maxD, k));
-  res.poly = rays.map((r, i) => { const p = Geo.destination(o.lat, o.lon, res.az + combos[i][0], r.hit ? r.hit.d : maxD); return [+p[0].toFixed(6), +p[1].toFixed(6)]; });
-  res.near = rays[5].hit ? rays[5].hit.d : null;
-  res.far = rays[1].hit ? rays[1].hit.d : null;
+  const at = (da, d) => { const p = Geo.destination(o.lat, o.lon, res.az + da, d); return [+p[0].toFixed(6), +p[1].toFixed(6)]; };
+  const hzOf = r => (horizon(r, res.h0, k) || { d: maxD }).d;
+  if (res.hit && res.hit.kind === 'horizonte') {
+    const L = rays[7], Rr = rays[3], hL = hzOf(L), hR = hzOf(Rr);
+    res.poly = [at(-sa, hL), at(sa, hR), at(sa, lastLand(Rr, hR) || hR + 500), at(-sa, lastLand(L, hL) || hL + 500)];
+    res.near = rays[5].hit ? rays[5].hit.d : null;
+    res.far = null;
+  } else {
+    res.poly = rays.map((r, i) => at(combos[i][0], r.hit ? r.hit.d : hzOf(r)));
+    res.near = rays[5].hit ? rays[5].hit.d : null;
+    res.far = rays[1].hit ? rays[1].hit.d : null;
+    if (res.hit && res.far == null) res.farHz = Math.max(hzOf(rays[1]), res.hit.d);
+  }
+}
+/* Horizonte visible en un rumbo: el punto del terreno con mayor ángulo de elevación desde el observador. */
+function horizon(r, h0, k) {
+  let best = null;
+  for (let i = 0; i < r.pts.length; i++) {
+    const d = r.pts[i].d, H = r.H[i];
+    if (d < 60 || !isFinite(H)) continue;
+    const a = Geo.expectedElevation(h0, H, d, k);
+    if (!best || a > best.ang) best = { d, h: H, ang: a };
+  }
+  return best;
+}
+/* Último terreno (sobre el nivel del mar) detrás de una distancia: límite de la zona oculta tras el cordón. */
+function lastLand(r, from) {
+  let last = null;
+  for (let i = 0; i < r.pts.length; i++) if (r.pts[i].d > from && r.H[i] > 2) last = r.pts[i].d;
+  return last;
 }
 async function nominatim(lat, lon) {
   const r = await fetch(`https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${lat}&lon=${lon}&zoom=14&addressdetails=1&accept-language=es`);
@@ -551,10 +586,11 @@ function report(res) {
   out.push('Observador: ' + dms(res.obs.lat, res.obs.lon) + ' (' + ll(res.obs.lat, res.obs.lon) + ') · UTM ' + utmStr(res.obs.lat, res.obs.lon) + (res.ground != null ? ' · cota ' + Math.round(res.ground) + ' m' : ''));
   out.push('Rumbo ' + nf(res.az, 1) + '° (' + Geo.cardinal(res.az) + ') · Ángulo ' + sg(res.el, 1) + '°');
   if (res.hit) {
-    out.push('Punto estimado: ' + dms(res.hit.lat, res.hit.lon));
+    out.push((res.hit.kind === 'horizonte' ? 'Punto de referencia (horizonte; el foco puede estar detrás): ' : 'Punto estimado: ') + dms(res.hit.lat, res.hit.lon));
     out.push('Decimal: ' + ll(res.hit.lat, res.hit.lon));
     out.push('UTM ' + utmStr(res.hit.lat, res.hit.lon) + ' · cota ' + Math.round(res.hit.h) + ' m');
-    out.push('Distancia ' + km(res.hit.d) + (res.near != null ? ' (entre ' + km(res.near) + ' y ' + (res.far != null ? km(res.far) : 'más de ' + km(res.maxD)) + ')' : ''));
+    if (res.hit.kind === 'horizonte') out.push('Distancia al horizonte ' + km(res.hit.d) + (res.behind ? '; zona posible hasta ' + km(res.behind) : ''));
+    else out.push('Distancia ' + km(res.hit.d) + (res.near != null ? ' (entre ' + km(res.near) + ' y ' + (res.far != null ? km(res.far) : km(res.farHz || res.maxD)) + ')' : ''));
     const sc = res.sector; if (sc && (sc.loc || sc.comuna)) out.push('Sector: ' + sectorName(sc) + (sc.region ? ', ' + sc.region : ''));
     if (res.ref) {
       if (res.ref.near) out.push('Ref.: a ' + refLine(res.ref.near));
@@ -576,7 +612,7 @@ async function shareText(t) {
 }
 function saveEntry(res) {
   if (S.log.some(x => x.id === res.id)) return toast('Ya está en la bitácora');
-  const e = { id: res.id, t: res.t, obs: res.obs, az: res.az, el: res.el, how: res.how, dec: res.dec, calName: res.calName, ground: res.ground, h0: res.h0, hit: res.hit || null, near: res.near ?? null, far: res.far ?? null, maxD: res.maxD, poly: res.poly || null, sector: res.sector || null, ref: res.ref || null, road: res.road || null };
+  const e = { id: res.id, t: res.t, obs: res.obs, az: res.az, el: res.el, how: res.how, dec: res.dec, calName: res.calName, ground: res.ground, h0: res.h0, hit: res.hit || null, near: res.near ?? null, far: res.far ?? null, farHz: res.farHz ?? null, behind: res.behind ?? null, above: res.above ?? null, maxD: res.maxD, poly: res.poly || null, sector: res.sector || null, ref: res.ref || null, road: res.road || null };
   S.log.unshift(e); saveLog(); toast('Guardado en la bitácora');
 }
 
@@ -604,11 +640,11 @@ function drawResultMap(res) {
   const m = makeMap('resMap'); if (!m) return;
   const o = res.obs, pts = [[o.lat, o.lon]];
   if (res.poly) { L.polygon(res.poly, { color: '#ff5a1f', weight: 1.5, fillColor: '#ff5a1f', fillOpacity: 0.22 }).addTo(m); pts.push(...res.poly); }
-  const endD = res.hit ? (res.far || res.maxD) : res.maxD, end = Geo.destination(o.lat, o.lon, res.az, endD);
+  const endD = res.hit ? (res.hit.kind === 'horizonte' ? (res.behind || res.hit.d + 500) : (res.far || res.farHz || res.maxD)) : res.maxD, end = Geo.destination(o.lat, o.lon, res.az, endD);
   if (res.hit) {
     L.polyline([[o.lat, o.lon], [res.hit.lat, res.hit.lon]], { color: '#ff5a1f', weight: 3 }).addTo(m);
     L.polyline([[res.hit.lat, res.hit.lon], end], { color: '#ff5a1f', weight: 2, dashArray: '6 6' }).addTo(m);
-    mk(m, res.hit.lat, res.hit.lon, '#ff5a1f', 8, 'Punto estimado', 'left');
+    mk(m, res.hit.lat, res.hit.lon, '#ff5a1f', 8, res.hit.kind === 'horizonte' ? 'Horizonte' : 'Punto estimado', 'left');
     pts.push([res.hit.lat, res.hit.lon]);
   } else { L.polyline([[o.lat, o.lon], end], { color: '#ff5a1f', weight: 2, dashArray: '6 6' }).addTo(m); pts.push(end); }
   mk(m, o.lat, o.lon, '#d8f84a', 7, 'Tú');
@@ -622,12 +658,13 @@ function drawProfile(cv, res) {
   const g = cv.getContext('2d'); g.scale(dpr, dpr); g.clearRect(0, 0, W, Hh);
   const d = res.profile.d, H = res.profile.H, k = res.k;
   let end = d[d.length - 1];
-  if (res.hit) end = Math.min(end, Math.max((res.far || res.hit.d) * 1.1, res.hit.d * 1.35, 500));
+  if (res.hit) end = Math.min(end, Math.max((res.hit.kind === 'horizonte' ? (res.behind || res.hit.d) : (res.far || res.farHz || res.hit.d)) * 1.1, res.hit.d * 1.35, 500));
   let n = d.findIndex(x => x > end); if (n < 0) n = d.length;
   const ray = i => Geo.rayHeight(res.h0, res.el, d[i], k);
   let lo = Infinity, hi = -Infinity;
   for (let i = 0; i < n; i++) { if (isFinite(H[i])) { lo = Math.min(lo, H[i]); hi = Math.max(hi, H[i]); } }
-  lo = Math.min(lo, ray(n - 1), res.h0); hi = Math.max(hi, res.h0, ray(n - 1));
+  let iEnd = n - 1; if (res.hit) { const j = d.findIndex(x => x >= res.hit.d); if (j >= 0) iEnd = Math.min(j, n - 1); }
+  lo = Math.min(lo, ray(iEnd), res.h0); hi = Math.max(hi, res.h0, ray(iEnd));
   const pad = (hi - lo) * 0.12 + 5; lo = Math.max(lo - pad * 0.35, lo - 30); hi += pad;
   const X = v => 44 + v / end * (W - 56), Y = h => 12 + (1 - (h - lo) / (hi - lo)) * (Hh - 36);
   g.beginPath(); g.moveTo(X(0), Y(lo));
@@ -658,22 +695,24 @@ function renderResult(res) {
   let h = '';
   if (res.err) h += '<div class="warnbox">' + esc(res.err) + '</div>';
   else if (!res.hit) h += '<div class="warnbox">La línea de vista no toca el terreno dentro de ' + esc(km(res.maxD || num('range') * 1000)) + '. Puede que apuntaras sobre el horizonte o a la columna en vez de su base. Igual puedes guardar el rumbo para cruzarlo con otra visual.</div>';
+  const isHz = res.hit && res.hit.kind === 'horizonte';
+  if (isHz) h += '<div class="warnbox">La mira quedó ' + esc(nf(Math.max(0, res.above), 1)) + '° por encima del terreno, así que no se puede fijar la base. Como referencia uso el <b>horizonte en ese rumbo</b>: la línea de cumbres a ' + esc(km(res.hit.d)) + '. El foco estaría ahí o detrás' + (res.behind ? ', hasta ' + esc(km(res.behind)) + ' (último terreno en ese rumbo)' : '') + '. Para precisarlo, apunta a la base del humo o cruza con otra visual.</div>';
   if (res.hit) {
-    h += '<div class="sub">Coordenadas WGS84</div><div class="big">' + esc(Geo.toDMS(res.hit.lat, 'N', 'S')) + '<br>' + esc(Geo.toDMS(res.hit.lon, 'E', 'W')) + '</div>';
+    h += '<div class="sub">' + (isHz ? 'Horizonte en ese rumbo (WGS84)' : 'Coordenadas WGS84') + '</div><div class="big">' + esc(Geo.toDMS(res.hit.lat, 'N', 'S')) + '<br>' + esc(Geo.toDMS(res.hit.lon, 'E', 'W')) + '</div>';
     h += '<div class="sub" style="font-size:16px">' + esc(ll(res.hit.lat, res.hit.lon)) + '</div>';
     h += '<div class="utm" style="margin:6px 0 12px">UTM ' + esc(utmStr(res.hit.lat, res.hit.lon)) + '</div>';
     h += '<div class="sector" id="secBox"><span class="spin"></span> Buscando sector y localidad de referencia…</div>';
   }
   h += '<div class="grid">';
   if (res.hit) {
-    const rng = res.near != null ? km(res.near) + ' a ' + (res.far != null ? km(res.far) : '+' + km(res.maxD)) : '';
-    h += '<div class="cell"><div class="k">Distancia</div><div class="v">' + esc(km(res.hit.d)) + '</div><small class="sub">' + esc(rng) + '</small></div>';
+    const rng = isHz ? (res.behind ? 'foco aquí o detrás, hasta ' + km(res.behind) : 'foco aquí o detrás') : res.near != null ? km(res.near) + ' a ' + (res.far != null ? km(res.far) : km(res.farHz || res.maxD) + ' (horizonte)') : '';
+    h += '<div class="cell"><div class="k">' + (isHz ? 'Distancia al horizonte' : 'Distancia') + '</div><div class="v">' + esc(km(res.hit.d)) + '</div><small class="sub">' + esc(rng) + '</small></div>';
     h += '<div class="cell"><div class="k">Cota del punto</div><div class="v">' + Math.round(res.hit.h) + ' m</div><small class="sub">desnivel ' + esc(sg(res.hit.h - res.h0, 0)) + ' m</small></div>';
   }
   h += '<div class="cell"><div class="k">Rumbo verdadero</div><div class="v">' + esc(nf(res.az, 1)) + '° <small>' + esc(Geo.cardinal(res.az)) + '</small></div><small class="sub">±' + esc(nf(res.sigAz ?? num('sigAz'), 1)) + '°</small></div>';
   h += '<div class="cell"><div class="k">Ángulo vertical</div><div class="v">' + esc(sg(res.el, 1)) + '°</div><small class="sub">±' + esc(nf(res.sigEl ?? num('sigEl'), 1)) + '°</small></div>';
   h += '</div>';
-  if (res.hit && res.far == null) h += '<p class="note">El borde lejano de la zona queda abierto: con un poco más de ángulo la vista pasa por sobre el terreno. Mide en la base del humo, o cruza con otra visual.</p>';
+  if (res.hit && !isHz && res.far == null) h += '<p class="note">El borde lejano de la zona queda abierto: con un poco más de ángulo la vista pasa por sobre el terreno. Mide en la base del humo, o cruza con otra visual.</p>';
   if (res.spread != null && res.spread > 1) h += '<div class="warnbox">El teléfono se movía al fijar (±' + esc(nf(res.spread, 1)) + '°). Apóyalo y vuelve a medir.</div>';
   h += '<div class="map" id="resMap"></div><div class="maptools"><button class="btn sm" id="baseT">' + (S.set.base === 'topo' ? 'Ver satélite' : 'Ver topográfico') + '</button>';
   if (res.hit) h += '<a class="btn sm" target="_blank" rel="noopener" href="https://www.google.com/maps/search/?api=1&query=' + res.hit.lat.toFixed(5) + ',' + res.hit.lon.toFixed(5) + '">Abrir en Google Maps</a>';
