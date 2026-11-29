@@ -1,7 +1,7 @@
 /* Visor de avistamiento: interfaz, sensores, terreno, mapa y bitácora. */
 {
 'use strict';
-const VERSION = '1.10.0';
+const VERSION = '1.11.0';
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const parseNum = s => parseFloat(String(s ?? '').trim().replace('−', '-').replace(',', '.'));
@@ -19,7 +19,7 @@ const store = {
 };
 const DEF = { eye: 1.6, extra: 0, range: 30, sigAz: 2, sigEl: 0.5, k: 0.13, zone: 'auto', manH: false, hMan: '', fixed: false, fLat: '', fLon: '', calEl: true, base: 'topo', src: 'auto', rumbo: 'brujula' };
 const S = {
-  set: Object.assign({}, DEF, store.get('visor.set', {})), cal: store.get('visor.cal', null), log: store.get('visor.log', []),
+  set: Object.assign({}, DEF, store.get('visor.set', {})), cal: store.get('visor.cal', null), log: store.get('visor.log', []), tilt: store.get('visor.tilt', null),
   pos: null, buf: { q: [], e: [], g: [] }, lastT: { q: 0, e: 0, g: 0 }, anchor: null, track: [], src: '', evOn: false, qOn: false, mode: 'fix', target: null, ground: null, groundAt: null,
   last: null, demSrc: '—', camErr: null, gpsErr: null, started: false
 };
@@ -128,6 +128,8 @@ function pushVec(v, k) {
   while (b.length && t - b[0].t > 1600) b.shift();
 }
 const fresh = k => performance.now() - S.lastT[k] < 900;
+/* Ángulos del eje de la cámara, con el error del sensor de inclinación descontado (calibración tipo clinómetro). */
+function rawOf(m) { const r = Geo.vecToAngles(m.v); if (S.tilt && isFinite(S.tilt.b)) r.el -= S.tilt.b; return r; }
 const vehicle = () => S.set.rumbo === 'vehiculo';
 function activeSrc() {
   if (vehicle()) return 'g';
@@ -243,7 +245,7 @@ function chip(el, cls, text) { el.className = 'chip ' + cls; el.innerHTML = '<i>
 function tick() {
   const m = meanVec(350), o = observer();
   if (m) {
-    const raw = Geo.vecToAngles(m.v), c = correct(raw, o) || { az: NaN, el: raw.el };
+    const raw = rawOf(m), c = correct(raw, o) || { az: NaN, el: raw.el };
     $('#az').textContent = isFinite(c.az) ? nf(c.az, 1) + '°' : '—';
     $('#card').textContent = isFinite(c.az) ? Geo.cardinal(c.az) : (vehicle() ? 'ancla' : '');
     $('#el').textContent = sg(c.el, 1) + '°';
@@ -278,7 +280,7 @@ function liveDiag(o) {
   const row = k => {
     const m = meanVec(400, k);
     if (!m) return SRC_NAME[k] + ': sin datos' + (k === 'q' && S.qErr ? ' (' + S.qErr + ')' : '');
-    const r = Geo.vecToAngles(m.v), az = Geo.norm360(r.az + declHere(o));
+    const r = rawOf(m), az = Geo.norm360(r.az + declHere(o));
     return SRC_NAME[k] + ': ' + nf(az, 1) + '° ' + Geo.cardinal(az) + ' · ' + sg(r.el, 1) + '°' + (k === activeSrc() ? '  ← en uso' : '');
   };
   const g = meanVec(400, 'g');
@@ -315,15 +317,15 @@ async function fix(manual) {
   if (!o) return toast('Esperando posición GPS…');
   if (S.mode === 'cal' && !manual) return calibrate(o);
   let c, spread = null;
-  if (manual) c = { az: Geo.norm360(manual.az), el: manual.el, how: 'manual' };
+  if (manual) c = manual.keep ? Object.assign({ az: Geo.norm360(manual.az), el: manual.el }, manual.keep) : { az: Geo.norm360(manual.az), el: manual.el, how: 'manual' };
   else {
     const m = meanVec(1000);
     if (!m) return toast('Sin datos de orientación');
-    c = correct(Geo.vecToAngles(m.v), o); spread = m.spread;
+    c = correct(rawOf(m), o); spread = m.spread;
     if (!c) return toast('Primero ancla el rumbo (botón Anclar)');
     if (navigator.vibrate) navigator.vibrate(40);
   }
-  const res = { id: Date.now().toString(36), t: Date.now(), obs: { lat: o.lat, lon: o.lon, acc: o.acc }, az: c.az, el: c.el, how: c.how, dec: c.dec ?? null, calName: c.how === 'cal' ? S.cal.name : c.how === 'anchor' ? S.anchor.name : null, anchorAge: c.how === 'anchor' ? Date.now() - S.anchor.t : null, spread };
+  const res = { id: Date.now().toString(36), t: Date.now(), obs: { lat: o.lat, lon: o.lon, acc: o.acc }, az: c.az, el: c.el, how: c.how, dec: c.dec ?? null, calName: c.calName !== undefined ? c.calName : c.how === 'cal' ? S.cal.name : c.how === 'anchor' ? S.anchor.name : null, anchorAge: c.anchorAge !== undefined ? c.anchorAge : c.how === 'anchor' ? Date.now() - S.anchor.t : null, spread, clino: !!(manual && manual.keep), tiltB: !manual && S.tilt ? S.tilt.b : null };
   S.last = res;
   $('#resBody').innerHTML = '<p class="note"><span class="spin"></span> Trazando la línea de vista sobre el terreno…</p>';
   openSheet('sh-result');
@@ -575,7 +577,8 @@ function renderSector(res) {
   box.innerHTML = '<dl class="refs">' + rows.map(([k, v]) => '<dt>' + esc(k) + '</dt><dd>' + esc(v) + '</dd>').join('') + '</dl>' +
     (res.road ? '<div class="sub" style="margin-top:6px">Ruta y km: ' + esc(res.road.src || 'OpenStreetMap') + '. Distancias medidas desde el punto estimado.</div>' : '');
 }
-function howText(res) {
+function howText(res) { return howBase(res) + (res.clino ? '; ángulo vertical leído con clinómetro' : res.tiltB ? '; inclinación corregida ' + sg(-res.tiltB, 2) + '°' : ''); }
+function howBase(res) {
   if (res.how === 'cal') return 'calibrado con ' + res.calName;
   if (res.how === 'anchor') return 'giroscopio anclado con ' + res.calName + ' (' + Math.round((res.anchorAge || 0) / 1000) + ' s antes)';
   if (res.how === 'manual') return 'rumbo ingresado a mano';
@@ -712,6 +715,7 @@ function renderResult(res) {
   h += '<div class="cell"><div class="k">Rumbo verdadero</div><div class="v">' + esc(nf(res.az, 1)) + '° <small>' + esc(Geo.cardinal(res.az)) + '</small></div><small class="sub">±' + esc(nf(res.sigAz ?? num('sigAz'), 1)) + '°</small></div>';
   h += '<div class="cell"><div class="k">Ángulo vertical</div><div class="v">' + esc(sg(res.el, 1)) + '°</div><small class="sub">±' + esc(nf(res.sigEl ?? num('sigEl'), 1)) + '°</small></div>';
   h += '</div>';
+  if (res.h0 != null) h += '<div class="two" style="margin:-4px 0 12px"><input id="clEl" inputmode="decimal" placeholder="Ángulo del clinómetro, °" aria-label="Ángulo medido con clinómetro"><button id="clGo" class="btn sm">Recalcular con ese ángulo</button></div>';
   if (res.hit && !isHz && res.far == null) h += '<p class="note">El borde lejano de la zona queda abierto: con un poco más de ángulo la vista pasa por sobre el terreno. Mide en la base del humo, o cruza con otra visual.</p>';
   if (res.spread != null && res.spread > 1) h += '<div class="warnbox">El teléfono se movía al fijar (±' + esc(nf(res.spread, 1)) + '°). Apóyalo y vuelve a medir.</div>';
   h += '<div class="map" id="resMap"></div><div class="maptools"><button class="btn sm" id="baseT">' + (S.set.base === 'topo' ? 'Ver satélite' : 'Ver topográfico') + '</button>';
@@ -727,6 +731,11 @@ function renderResult(res) {
   $('#rShare').onclick = () => shareText(report(res));
   $('#rSave').onclick = () => saveEntry(res);
   $('#rNew').onclick = () => closeSheet();
+  if ($('#clGo')) $('#clGo').onclick = () => {
+    const v = parseNum($('#clEl').value);
+    if (!isFinite(v) || Math.abs(v) > 89) return toast('Escribe el ángulo del clinómetro en grados, por ejemplo −1,8');
+    fix({ az: res.az, el: v, keep: { how: res.how, dec: res.dec, calName: res.calName, anchorAge: res.anchorAge } });
+  };
   if ($('#rCmp')) $('#rCmp').onclick = () => {
     const m = maps.resMap; if (!m) return;
     $('#rCmp').textContent = 'Toca el punto real en el mapa…';
@@ -815,7 +824,7 @@ function anchorCourse() {
   if (!m) return toast('Sin datos del giroscopio');
   const c = vehicleCourse();
   if (c.err) return toast(c.err, 3600);
-  const raw = Geo.vecToAngles(m.v);
+  const raw = rawOf(m);
   S.anchor = { dAz: signed(c.az - raw.az), dEl: 0, name: 'rumbo del vehículo ' + nf(c.az, 0) + '°', t: Date.now() };
   if (navigator.vibrate) navigator.vibrate([30, 60, 30]);
   closeSheet();
@@ -884,7 +893,7 @@ function calibrate(o) {
   const m = meanVec(1200), t = S.target;
   if (!m || !t) return toast('Sin datos de orientación');
   if (m.spread > 1) return toast('El teléfono se mueve mucho. Apóyalo y vuelve a intentar.');
-  const raw = Geo.vecToAngles(m.v), trueAz = Geo.bearing(o.lat, o.lon, t.lat, t.lon);
+  const raw = rawOf(m), trueAz = Geo.bearing(o.lat, o.lon, t.lat, t.lon);
   const dAz = signed(trueAz - raw.az), dEl = S.set.calEl && t.expEl != null ? t.expEl - raw.el : 0;
   if (vehicle()) {
     S.anchor = { dAz, dEl, name: t.name, t: Date.now() };
@@ -1010,6 +1019,7 @@ function delMarked() {
 const BINDS = [['sRumbo', 'rumbo'], ['sSrc', 'src'], ['sEye', 'eye'], ['sExtra', 'extra'], ['sHMan', 'hMan'], ['sFLat', 'fLat'], ['sFLon', 'fLon'], ['sRange', 'range'], ['sSigAz', 'sigAz'], ['sSigEl', 'sigEl'], ['sK', 'k'], ['sZone', 'zone']];
 const CHECKS = [['sManH', 'manH'], ['sFixed', 'fixed'], ['sCalEl', 'calEl']];
 function fillSet() {
+  renderTilt();
   BINDS.forEach(([id, k]) => { $('#' + id).value = S.set[k]; });
   CHECKS.forEach(([id, k]) => { $('#' + id).checked = !!S.set[k]; });
   $('#rowHMan').classList.toggle('hidden', !S.set.manH);
@@ -1067,6 +1077,32 @@ $('#dlDem').addEventListener('click', async () => {
 let installEv = null;
 addEventListener('beforeinstallprompt', e => { e.preventDefault(); installEv = e; $('#bInstall').classList.remove('hidden'); });
 $('#bInstall').addEventListener('click', async () => { if (!installEv) return; installEv.prompt(); await installEv.userChoice.catch(() => { }); installEv = null; $('#bInstall').classList.add('hidden'); });
+
+/* ---------- Inclinación tipo clinómetro: dos lecturas opuestas sobre una mesa ---------- */
+let tilt1 = null;
+function renderTilt() {
+  $('#tiltInfo').textContent = S.tilt ? 'Corrección activa: el sensor marcaba ' + sg(S.tilt.b, 2) + '° de más (medido el ' + fmtT(S.tilt.t) + ').' : 'Sin corrección de inclinación.';
+  $('#tilt2').disabled = tilt1 == null;
+}
+function tiltRead() {
+  const m = meanVec(1500);
+  if (!m) { toast('Sin datos de orientación'); return null; }
+  if (m.spread > 0.3) { toast('El teléfono se mueve: déjalo quieto sobre la mesa'); return null; }
+  const el = Geo.vecToAngles(m.v).el;
+  if (Math.abs(el) > 10) { toast('Para el teléfono vertical, con la cámara mirando hacia adelante'); return null; }
+  return el;
+}
+$('#tilt1').addEventListener('click', () => { const e = tiltRead(); if (e == null) return; tilt1 = e; renderTilt(); toast('Lectura 1: ' + sg(e, 2) + '°. Ahora gíralo para que mire al lado contrario y toca Medir 2.', 4200); });
+$('#tilt2').addEventListener('click', () => {
+  const e = tiltRead(); if (e == null || tilt1 == null) return;
+  const b = (tilt1 + e) / 2;
+  S.tilt = { b, t: Date.now(), mesa: (tilt1 - e) / 2 }; store.set('visor.tilt', S.tilt); tilt1 = null; renderTilt();
+  /* La corrección vertical de un hito ya incluía este error: se deja solo la del clinómetro. */
+  if (S.cal && S.cal.dEl) { S.cal.dEl = 0; store.set('visor.cal', S.cal); }
+  if (S.anchor && S.anchor.dEl) S.anchor.dEl = 0;
+  toast('Listo: el sensor marcaba ' + sg(b, 2) + '° de más (la mesa tenía ' + sg(S.tilt.mesa, 2) + '°). Corregido.', 4600);
+});
+$('#tiltClr').addEventListener('click', () => { S.tilt = null; tilt1 = null; store.set('visor.tilt', null); renderTilt(); toast('Corrección de inclinación borrada'); });
 
 /* ---------- Arranque ---------- */
 $('#bFix').addEventListener('click', () => fix());

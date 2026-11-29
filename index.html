@@ -290,6 +290,12 @@ h3{font:700 20px/1.2 var(--num);margin:22px 0 8px}
     <div class="two"><input id="mAz" inputmode="decimal" placeholder="Rumbo verdadero °"><input id="mEl" inputmode="decimal" placeholder="Ángulo ° (−2,5)"></div>
     <button id="mGo" class="btn sm">Calcular</button>
 
+    <h3>Inclinación (como un clinómetro)</h3>
+    <p class="note">Corrige el error del sensor de inclinación, que es el que más mueve la distancia. Para el teléfono vertical sobre una mesa firme, con la cámara hacia adelante y quieto, y toca <b>Medir 1</b>. Luego gíralo para que la cámara mire al lado contrario, en el mismo lugar, y toca <b>Medir 2</b>. Las dos lecturas cancelan la inclinación de la mesa.</p>
+    <div class="two"><button id="tilt1" class="btn sm">Medir 1</button><button id="tilt2" class="btn sm" disabled>Medir 2</button></div>
+    <div id="tiltInfo" class="note"></div>
+    <button id="tiltClr" class="btn sm ghost">Borrar corrección</button>
+
     <h3>Calibración</h3>
     <div id="calInfo" class="note"></div>
     <button id="calClear" class="btn sm">Borrar calibración</button>
