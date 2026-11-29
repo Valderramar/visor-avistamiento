@@ -10,7 +10,7 @@ App web (PWA) para Android que estima dónde está una columna de humo. Apuntas 
 - Entrega las coordenadas WGS84 (decimal y GMS), las UTM (huso automático o forzado 18S/19S), la distancia con su margen, la cota y el desnivel.
 - Dibuja una zona de incertidumbre según el error de rumbo y de ángulo que configures.
 - Busca el sector (Nominatim) y las localidades más cercanas (Overpass) para el reporte por radio: "A 3,2 km al NE de …".
-- Referencia vial con el kilometraje oficial de la Red Vial de Vialidad (MOP): rol, km, costado y calzada por sentido. Si no responde, usa los caminos y los hitos de OpenStreetMap.
+- Referencia vial con el kilometraje oficial de la Red Vial de Vialidad (MOP): rol, km, costado y calzada por sentido. La red de Los Lagos y Los Ríos va descargada en `data/vial` (celdas de 0,1°), así que esa consulta es instantánea y funciona sin señal; fuera de esas regiones se consulta en línea, y si no responde se usan los caminos y los hitos de OpenStreetMap. Para agregar regiones: pestaña Actions → «Descargar red vial» → Run workflow.
 - Calibra con volcanes y cerros cercanos (OpenStreetMap) o con un punto propio marcado en el mapa.
 - Guarda una bitácora en el teléfono y cruza dos rumbos tomados desde lugares distintos. Exporta a KML y CSV.
 - Funciona sin señal una vez instalada, si antes descargaste el terreno de la zona (Ajustes → Sin señal).

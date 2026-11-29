@@ -1,7 +1,7 @@
 /* Visor de avistamiento: interfaz, sensores, terreno, mapa y bitácora. */
 {
 'use strict';
-const VERSION = '1.7.0';
+const VERSION = '1.8.0';
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const parseNum = s => parseFloat(String(s ?? '').trim().replace('−', '-').replace(',', '.'));
@@ -373,8 +373,9 @@ function tramoEnds(desc) {
   const parts = t.split(/\s+[-–]\s+/);
   if (parts.length < 2) return null;
   const clean = p => { p = p.trim(); const m = p.match(/^(.*?)\s*\(([^)]*)\)\s*$/); if (m) return /l[ií]mite|cruce|acceso/i.test(m[2]) || !m[2].trim() ? m[1].trim() : m[2].trim(); return p; };
-  const a = clean(parts[0]), b = clean(parts[parts.length - 1]);
-  return a && b ? [a, b] : null;
+  const names = parts.map(clean).filter(x => x && !/^(l[ií]mite|cruce|acceso)\b/i.test(x));
+  if (names.length < 2) return null;
+  return [names[0], names[names.length - 1]];
 }
 const card8 = b => ROSE8[Math.round(Geo.norm360(b) / 45) % 8];
 const ROAD_W = { motorway: 3, trunk: 3, primary: 2, secondary: 1.5, tertiary: 1.2, unclassified: 1 };
@@ -424,14 +425,48 @@ function roadInfo(lat, lon, ways, miles) {
 const VIAL_URL = 'https://services.arcgis.com/r7t1P5pnkoOLRdhr/ArcGIS/rest/services/Red_Vial/FeatureServer/0/query';
 const rolWeight = r => /^ruta\s*\d/i.test(r) ? 3 : /^[A-Z]-\d{1,2}$/i.test(r) ? 2 : /^[A-Z]-\d{3}$/i.test(r) ? 1.5 : 1;
 const rolName = r => /^ruta/i.test(r) ? r.replace(/^ruta/i, 'Ruta') : 'Ruta ' + r;
+/* Red vial descargada en el repo (data/vial): celdas de 0,1° que se leen al instante y quedan guardadas sin señal. */
+const VL = { idx: undefined, cells: new Map() };
+async function vialIndex() {
+  if (VL.idx !== undefined) return VL.idx;
+  try { const r = await fetch('data/vial/index.json', { cache: 'no-cache' }); VL.idx = r.ok ? await r.json() : null; } catch (e) { VL.idx = null; }
+  if (VL.idx) VL.idx.set = new Set(VL.idx.cells);
+  return VL.idx;
+}
+const vialCovered = (idx, lat, lon) => idx && idx.regions.some(g => lat >= g.bbox[0] && lat <= g.bbox[2] && lon >= g.bbox[1] && lon <= g.bbox[3]);
+function vialKeys(idx, lat, lon, radius) {
+  const dLat = radius / 111320, dLon = radius / (111320 * Math.cos(lat * Geo.D2R)), out = [];
+  for (let a = Math.floor((lat - dLat) * 10); a <= Math.floor((lat + dLat) * 10); a++)
+    for (let b = Math.floor((lon - dLon) * 10); b <= Math.floor((lon + dLon) * 10); b++) { const k = a + '_' + b; if (idx.set.has(k)) out.push(k); }
+  return out;
+}
+async function vialCell(idx, k) {
+  if (!VL.cells.has(k)) VL.cells.set(k, fetch('data/vial/c/' + k + '.json?v=' + idx.v).then(r => r.ok ? r.json() : null).then(j => {
+    if (!j) { VL.cells.delete(k); return []; }
+    return j.l.map(l => { const rd = j.r[l[0]], p = []; for (let i = 1; i < l.length; i += 3) p.push([l[i] / 1e5, l[i + 1] / 1e5, l[i + 2]]); return { attributes: { ROL: rd[0], NOMBRE_CAMINO: rd[1], CALZADA: rd[2] }, geometry: { paths: [p] } }; });
+  }).catch(() => { VL.cells.delete(k); throw new Error('celda'); }));
+  return VL.cells.get(k);
+}
 async function vialidad(lat, lon) {
+  const idx = await vialIndex();
+  if (vialCovered(idx, lat, lon)) {
+    try {
+      const feats = (await Promise.all(vialKeys(idx, lat, lon, 2500).map(k => vialCell(idx, k)))).flat();
+      const r = vialMatch(lat, lon, feats);
+      if (r) r.src = 'Vialidad MOP (red descargada)';
+      return r;
+    } catch (e) { /* sin la celda: se consulta en línea */ }
+  }
   const q = { geometry: lon + ',' + lat, geometryType: 'esriGeometryPoint', inSR: 4326, distance: 2500, units: 'esriSRUnit_Meter', outFields: 'ROL,NOMBRE_CAMINO,CALZADA,KM_I,KM_F', returnM: true, outSR: 4326, geometryPrecision: 6, maxAllowableOffset: 0.00005, f: 'json' };
   let j = await (await fetch(VIAL_URL + '?' + new URLSearchParams(q))).json();
   if (j.error) { delete q.maxAllowableOffset; j = await (await fetch(VIAL_URL + '?' + new URLSearchParams(q))).json(); }
   if (j.error || !j.features) throw new Error('vialidad');
+  return vialMatch(lat, lon, j.features);
+}
+function vialMatch(lat, lon, features) {
   const c = Math.cos(lat * Geo.D2R), E = (x, y) => [(x - lon) * Geo.D2R * Geo.R * c, (y - lat) * Geo.D2R * Geo.R];
   let best = null;
-  for (const f of j.features) {
+  for (const f of features) {
     const a = f.attributes || {}, rol = String(a.ROL || '').trim();
     if (!rol || /^S\/R/i.test(rol) || !f.geometry) continue;
     const w = rolWeight(rol);
@@ -899,6 +934,7 @@ function renderDiag() {
     'Posición: ' + (o ? ll(o.lat, o.lon) + (o.fixed ? ' (fija)' : ' ±' + Math.round(o.acc) + ' m') : (S.gpsErr || 'esperando')),
     'Declinación WMM2025: ' + sg(declHere(o), 2) + '°',
     'Terreno: ' + S.demSrc,
+    'Red vial descargada: ' + (VL.idx ? VL.idx.regions.map(g => g.name).join(', ') + ' (' + VL.idx.cells.length + ' celdas, ' + VL.idx.date.slice(0, 10) + ')' : 'no disponible, se consulta en línea'),
     'Modo app: ' + (matchMedia('(display-mode: standalone)').matches ? 'instalada' : 'navegador') + (navigator.serviceWorker && navigator.serviceWorker.controller ? ' · disponible sin señal' : '')
   ];
   $('#diag').innerHTML = lines.map(esc).join('<br>');
@@ -933,7 +969,9 @@ $('#dlDem').addEventListener('click', async () => {
   const worker = async () => { while (list.length) { const [x, y] = list.shift(); const f = await DEM.load(x, y); if (!f) fail++; done++; bar.firstElementChild.style.width = (done / total * 100) + '%'; msg.textContent = done + ' de ' + total + ' teselas'; } };
   const total = list.length;
   await Promise.all([1, 2, 3, 4, 5, 6].map(worker));
-  msg.textContent = fail ? 'Listo, pero ' + fail + ' teselas fallaron. Reintenta con mejor señal.' : 'Terreno descargado: ' + total + ' teselas, radio ' + Math.round(r / 1000) + ' km.';
+  let roads = 0;
+  try { const idx = await vialIndex(); if (idx) { const ks = vialKeys(idx, o.lat, o.lon, r); await Promise.all(ks.map(k => vialCell(idx, k).catch(() => { }))); roads = ks.length; } } catch (e) { }
+  msg.textContent = (fail ? 'Listo, pero ' + fail + ' teselas de terreno fallaron. Reintenta con mejor señal.' : 'Terreno descargado: ' + total + ' teselas, radio ' + Math.round(r / 1000) + ' km.') + (roads ? ' Red vial: ' + roads + ' celdas.' : '');
 });
 let installEv = null;
 addEventListener('beforeinstallprompt', e => { e.preventDefault(); installEv = e; $('#bInstall').classList.remove('hidden'); });
@@ -1006,5 +1044,6 @@ $('#bUpd').addEventListener('click', () => checkUpdate(true));
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') checkUpdate(); });
 setInterval(checkUpdate, 10 * 60 * 1000);
 checkUpdate();
-window.__visor = { S, Geo, DEM, fix, compute, castRay, report, kml };
+vialIndex();
+window.__visor = { S, Geo, DEM, fix, compute, castRay, report, kml, vialidad };
 }

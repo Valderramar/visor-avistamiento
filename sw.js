@@ -1,5 +1,5 @@
 /* Service worker: la app funciona sin señal y guarda el terreno descargado. */
-const V = 'visor-v1.7.0';
+const V = 'visor-v1.8.0';
 const SHELL = ['./', 'index.html', 'version.json', 'app.js', 'geo.js', 'decl.js', 'leaflet.js', 'leaflet.css', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png', 'icon-maskable-512.png'];
 self.addEventListener('install', e => { e.waitUntil(caches.open(V).then(c => c.addAll(SHELL))); self.skipWaiting(); });
 self.addEventListener('activate', e => {
@@ -23,6 +23,7 @@ self.addEventListener('fetch', e => {
   const req = e.request;
   if (req.method !== 'GET') return;
   const u = new URL(req.url);
+  if (u.origin === location.origin && u.pathname.includes('/data/vial/c/')) { e.respondWith(cacheFirst('visor-vial', req)); return; }
   if (u.origin === location.origin) {
     e.respondWith(fetch(req, { cache: 'no-cache' }).then(r => { if (r.ok) { const cp = r.clone(); caches.open(V).then(c => c.put(req, cp)); } return r; })
       .catch(() => caches.match(req, { ignoreSearch: true }).then(r => r || caches.match('index.html'))));
