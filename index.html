@@ -232,6 +232,7 @@ h3{font:700 20px/1.2 var(--num);margin:22px 0 8px}
 <section id="sh-cal" class="sheet" aria-label="Calibrar">
   <div class="sh-head"><h2 id="calTitle">Calibrar con un hito</h2><button class="x" data-close aria-label="Cerrar">✕</button></div>
   <div class="sh-body">
+    <button id="bOcho" class="btn" style="width:100%;margin-bottom:10px">Calibrar brújula haciendo un 8</button>
     <div id="vehBox" class="hidden">
       <p class="note" style="margin-top:0">En el vehículo la brújula no sirve: el acero la desvía. El giroscopio mide bien los giros, pero necesita saber dónde está el norte. Dáselo de una de estas dos formas y mide antes de que pase un minuto.</p>
       <h3 style="margin-top:6px">Con el camino</h3>
@@ -249,6 +250,22 @@ h3{font:700 20px/1.2 var(--num);margin:22px 0 8px}
     <div id="calMap" class="map" style="height:240px"></div>
     <div class="two"><input id="cLat" inputmode="decimal" placeholder="Latitud (-41.1)"><input id="cLon" inputmode="decimal" placeholder="Longitud (-72.5)"></div>
     <div class="two"><input id="cEle" inputmode="decimal" placeholder="Cota m (opcional)"><button id="cUse" class="btn sm">Usar este punto</button></div>
+  </div>
+</section>
+
+<section id="sh-ocho" class="sheet" aria-label="Calibrar brújula">
+  <div class="sh-head"><h2>Calibrar brújula</h2><button class="x" data-close aria-label="Cerrar">✕</button></div>
+  <div class="sh-body">
+    <svg id="ochoArt" viewBox="0 0 300 150" style="width:100%;max-width:420px;display:block;margin:0 auto 8px" aria-hidden="true">
+      <path id="ochoPath" d="M150,75 C195,15 275,15 275,75 C275,135 195,135 150,75 C105,15 25,15 25,75 C25,135 105,135 150,75 Z" fill="none" stroke="#d8f84a" stroke-width="3" stroke-dasharray="7 7" opacity=".7"/>
+      <g><rect x="-11" y="-19" width="22" height="38" rx="4" fill="#0f2e25" stroke="#f3f6ef" stroke-width="2.5"/><circle cy="-12" r="2.5" fill="#ff5a1f"/>
+        <animateMotion dur="3.2s" repeatCount="indefinite" rotate="auto"><mpath href="#ochoPath"/></animateMotion></g>
+    </svg>
+    <p id="ochoMsg" class="note" style="margin-top:0">Aléjate unos 10 m del vehículo y de cosas metálicas. Toca <b>Empezar</b> y mueve el teléfono en el aire dibujando un 8, girando la muñeca para que el teléfono apunte hacia todos lados. Son unos 10 a 15 segundos.</p>
+    <div class="bar"><i id="ochoBar"></i></div>
+    <div class="actions"><button id="ochoGo" class="btn lime">Empezar el 8</button><button id="ochoTest" class="btn">Probar la brújula</button></div>
+    <div id="ochoRes"></div>
+    <p class="note">El 8 le da al teléfono lo que necesita para recalibrar su brújula: el que la corrige es el propio Android. La prueba compara la brújula con el giroscopio mientras das una vuelta completa: si la diferencia cambia al girar, la brújula está desviada.</p>
   </div>
 </section>
 
@@ -311,6 +328,7 @@ h3{font:700 20px/1.2 var(--num);margin:22px 0 8px}
     <h3>Rumbo</h3>
     <div class="field"><label for="sRumbo">Modo de rumbo<small>Vehículo usa el giroscopio anclado a una referencia</small></label><select id="sRumbo"><option value="brujula">Brújula</option><option value="vehiculo">Vehículo</option></select></div>
     <p class="note">El teléfono entrega la orientación por dos vías. Si el rumbo sale corrido o al revés, compara las dos aquí en vivo con la dirección real y elige la que marque bien.</p>
+    <button id="bOcho2" class="btn sm" style="margin:6px 0">Calibrar brújula haciendo un 8</button>
     <div class="field"><label for="sSrc">Fuente de orientación</label><select id="sSrc"><option value="auto">Automática</option><option value="sensor">Sensor de orientación</option><option value="evento">Eventos del navegador</option></select></div>
     <pre id="liveSrc" class="note" style="white-space:pre-wrap;font:600 16px/1.5 var(--num);color:var(--ink);background:var(--forest2);border-radius:10px;padding:10px 12px">—</pre>
 

@@ -1,7 +1,7 @@
 /* Visor de avistamiento: interfaz, sensores, terreno, mapa y bitácora. */
 {
 'use strict';
-const VERSION = '1.12.0';
+const VERSION = '1.13.0';
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const parseNum = s => parseFloat(String(s ?? '').trim().replace('−', '-').replace(',', '.'));
@@ -875,6 +875,7 @@ async function openCal() {
   openSheet('sh-cal'); renderCalCur();
   $('#calTitle').textContent = vehicle() ? 'Anclar el rumbo' : 'Calibrar con un hito';
   $('#vehBox').classList.toggle('hidden', !vehicle());
+  $('#bOcho').classList.toggle('hidden', vehicle());
   $('#calIntro').classList.toggle('hidden', vehicle());
   const o = observer();
   setTimeout(() => {
@@ -1113,6 +1114,82 @@ $('#dlDem').addEventListener('click', async () => {
 let installEv = null;
 addEventListener('beforeinstallprompt', e => { e.preventDefault(); installEv = e; $('#bInstall').classList.remove('hidden'); });
 $('#bInstall').addEventListener('click', async () => { if (!installEv) return; installEv.prompt(); await installEv.userChoice.catch(() => { }); installEv = null; $('#bInstall').classList.add('hidden'); });
+
+/* ---------- Calibrar brújula: el 8 y la prueba de vuelta completa ---------- */
+const OCHO_DIRS = [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]]
+  .concat([[1, 1, 1], [1, 1, -1], [1, -1, 1], [1, -1, -1], [-1, 1, 1], [-1, 1, -1], [-1, -1, 1], [-1, -1, -1]].map(v => v.map(x => x / Math.sqrt(3))));
+const OCHO = { on: false, bins: new Set(), t0: 0, need: 8, test: null };
+function ochoUp(e) {
+  if (!OCHO.on || e.beta == null || e.gamma == null) return;
+  const b = e.beta * Geo.D2R, g = e.gamma * Geo.D2R, u = [-Math.cos(b) * Math.sin(g), Math.sin(b), Math.cos(b) * Math.cos(g)];
+  let bi = -1, bd = 0.82;
+  OCHO_DIRS.forEach((d, i) => { const c = d[0] * u[0] + d[1] * u[1] + d[2] * u[2]; if (c > bd) { bd = c; bi = i; } });
+  if (bi >= 0) OCHO.bins.add(bi);
+}
+addEventListener('deviceorientation', ochoUp);
+function ochoStart() {
+  OCHO.on = true; OCHO.bins = new Set(); OCHO.t0 = Date.now();
+  $('#ochoGo').disabled = true; $('#ochoRes').innerHTML = '';
+  $('#ochoMsg').textContent = 'Dibuja el 8 en el aire y gira la muñeca: pantalla hacia ti, hacia arriba, hacia abajo y de lado.';
+  const iv = setInterval(() => {
+    const p = Math.min(1, OCHO.bins.size / OCHO.need), tp = Math.min(1, (Date.now() - OCHO.t0) / 8000);
+    $('#ochoBar').style.width = Math.round(Math.min(p, tp) * 100) + '%';
+    if (p >= 1 && tp >= 1) {
+      clearInterval(iv); OCHO.on = false; $('#ochoGo').disabled = false; $('#ochoGo').textContent = 'Repetir el 8';
+      if (navigator.vibrate) navigator.vibrate([30, 60, 30]);
+      $('#ochoMsg').textContent = 'Listo. Ahora toca Probar la brújula para ver si quedó bien.';
+      if (S.cal) $('#ochoRes').innerHTML = '<div class="warnbox">Tienes una calibración con hito anterior al 8. Como la brújula pudo cambiar, conviene repetirla. <button class="btn sm" id="ochoClr" style="margin-top:8px">Borrar la calibración anterior</button></div>';
+      if ($('#ochoClr')) $('#ochoClr').onclick = () => { S.cal = null; store.set('visor.cal', null); $('#ochoRes').innerHTML = ''; toast('Calibración anterior borrada'); updStatus(); };
+    } else if (Date.now() - OCHO.t0 > 45000) {
+      clearInterval(iv); OCHO.on = false; $('#ochoGo').disabled = false;
+      $('#ochoMsg').textContent = 'No alcanzó a cubrir todas las posiciones. Repite el 8 girando más la muñeca.';
+    }
+  }, 150);
+}
+function ochoTest() {
+  const absK = fresh('q') ? 'q' : fresh('e') ? 'e' : null;
+  if (!absK) return toast('Tu navegador no está entregando brújula');
+  if (!fresh('g')) return toast('Falta el giroscopio para hacer la prueba');
+  const T = OCHO.test = { diffs: [], bins: new Set(), t0: Date.now(), ref: null };
+  $('#ochoTest').disabled = true;
+  $('#ochoMsg').textContent = 'Sostén el teléfono apuntando al horizonte y da una vuelta completa sobre ti mismo, despacio (unos 20 segundos).';
+  $('#ochoBar').style.width = '0%'; $('#ochoRes').innerHTML = '';
+  const iv = setInterval(() => {
+    const a = meanVec(150, absK), g = meanVec(150, 'g');
+    if (a && g) {
+      const A = Geo.vecToAngles(a.v), G = Geo.vecToAngles(g.v);
+      if (Math.abs(A.el) < 35) {
+        const d = signed(A.az - G.az);
+        if (T.ref == null) T.ref = d;
+        T.diffs.push(signed(d - T.ref));
+        T.bins.add(Math.floor(A.az / 10));
+      }
+    }
+    $('#ochoBar').style.width = Math.round(Math.min(1, T.bins.size / 32) * 100) + '%';
+    const done = T.bins.size >= 32, late = Date.now() - T.t0 > 60000;
+    if (done || late) {
+      clearInterval(iv); $('#ochoTest').disabled = false; OCHO.test = null;
+      if (T.diffs.length < 20) { $('#ochoMsg').textContent = 'No alcancé a medir. Repite la vuelta apuntando al horizonte.'; return; }
+      const mean = T.diffs.reduce((x, y) => x + y, 0) / T.diffs.length, dev = T.diffs.map(x => x - mean);
+      const half = (Math.max(...dev) - Math.min(...dev)) / 2;
+      const cls = half <= 3 ? 'ok' : half <= 8 ? 'mid' : 'bad';
+      const txt = cls === 'ok' ? 'Brújula bien: varía ±' + nf(half, 1) + '° al girar. Calibra con un hito para corregir lo que queda.'
+        : cls === 'mid' ? 'Regular: varía ±' + nf(half, 1) + '° al girar. Repite el 8 más lejos de metales, o usa el modo vehículo con ancla.'
+        : 'Mala: varía ±' + nf(half, 1) + '° al girar. Hay interferencia (vehículo, estructura, funda con imán) o falta calibrar. Repite el 8 o usa el modo vehículo con ancla.';
+      $('#ochoMsg').textContent = late && !done ? 'La vuelta quedó incompleta (' + T.bins.size * 10 + '°), el resultado es aproximado.' : 'Vuelta completa.';
+      $('#ochoRes').innerHTML = '<div class="sector" style="border-color:' + (cls === 'ok' ? 'var(--vest)' : cls === 'mid' ? 'var(--warn)' : 'var(--bad)') + '"><b>' + esc(txt) + '</b></div>';
+    }
+  }, 100);
+}
+function openOcho() {
+  openSheet('sh-ocho');
+  $('#ochoGo').textContent = 'Empezar el 8'; $('#ochoGo').disabled = false; $('#ochoBar').style.width = '0%';
+  try { if (matchMedia('(prefers-reduced-motion: reduce)').matches) $('#ochoArt').pauseAnimations(); } catch (e) { }
+}
+$('#bOcho').addEventListener('click', openOcho);
+$('#bOcho2').addEventListener('click', openOcho);
+$('#ochoGo').addEventListener('click', ochoStart);
+$('#ochoTest').addEventListener('click', ochoTest);
 
 /* ---------- Inclinación tipo clinómetro: dos lecturas opuestas sobre una mesa ---------- */
 let tilt1 = null;
