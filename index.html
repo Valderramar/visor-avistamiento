@@ -48,6 +48,7 @@ button{cursor:pointer;border:0;background:none;padding:0}
 .hud .el{text-align:right}
 .hud .mid{grid-column:1/-1;grid-row:2;text-align:center}
 .chip{display:inline-flex;align-items:center;gap:6px;padding:5px 10px;border-radius:99px;font:600 14px/1 var(--num);background:rgba(15,46,37,.9);border:1px solid var(--line);white-space:nowrap}
+button.chip{min-height:36px;padding:8px 12px;cursor:pointer}
 .chip i{width:8px;height:8px;border-radius:50%;background:var(--muted);display:inline-block}
 .chip.ok i{background:var(--vest)}.chip.mid i{background:var(--warn)}.chip.bad i{background:var(--bad)}
 
@@ -173,10 +174,11 @@ h3{font:700 20px/1.2 var(--num);margin:22px 0 8px}
     <span id="sGps" class="chip"><i></i>GPS…</span>
     <span id="sAlt" class="chip"><i></i>Cota…</span>
     <span id="sCal" class="chip"><i></i>Sin calibrar</span>
+    <button id="sMode" class="chip" aria-label="Cambiar modo de rumbo"><i></i>Modo brújula</button>
   </div>
   <div class="row">
     <button id="bCal" class="side" aria-label="Calibrar">
-      <svg viewBox="0 0 24 24"><path d="M3 20l6-11 4 6 3-4 5 9z"/><circle cx="17" cy="5" r="2"/></svg>Calibrar</button>
+      <svg viewBox="0 0 24 24"><path d="M3 20l6-11 4 6 3-4 5 9z"/><circle cx="17" cy="5" r="2"/></svg><span id="bCalTxt">Calibrar</span></button>
     <button id="bFix" class="fix" disabled>Fijar</button>
     <button id="bLog" class="side" aria-label="Bitácora">
       <svg viewBox="0 0 24 24"><path d="M6 3h11l3 3v15H6z"/><path d="M9 9h8M9 13h8M9 17h5"/></svg>Bitácora</button>
@@ -223,9 +225,17 @@ h3{font:700 20px/1.2 var(--num);margin:22px 0 8px}
 </section>
 
 <section id="sh-cal" class="sheet" aria-label="Calibrar">
-  <div class="sh-head"><h2>Calibrar con un hito</h2><button class="x" data-close aria-label="Cerrar">✕</button></div>
+  <div class="sh-head"><h2 id="calTitle">Calibrar con un hito</h2><button class="x" data-close aria-label="Cerrar">✕</button></div>
   <div class="sh-body">
-    <p class="note" style="margin-top:0">Elige un volcán, cerro o antena que veas claramente. Luego pon la mira justo en su cumbre y toca <b>Calibrar</b>. El visor calcula cuánto se desvía tu brújula y tu inclinación.</p>
+    <div id="vehBox" class="hidden">
+      <p class="note" style="margin-top:0">En el vehículo la brújula no sirve: el acero la desvía. El giroscopio mide bien los giros, pero necesita saber dónde está el norte. Dáselo de una de estas dos formas y mide antes de que pase un minuto.</p>
+      <h3 style="margin-top:6px">Con el camino</h3>
+      <p class="note">Con el vehículo avanzando recto a más de 15 km/h, apunta el teléfono hacia adelante, al centro del camino, y toca el botón. Que lo haga el acompañante, nunca quien maneja.</p>
+      <button id="bCourse" class="btn lime" style="width:100%">Anclar con el rumbo del vehículo</button>
+      <h3>Con un hito visible</h3>
+      <p class="note">Elige un volcán o cerro de la lista, pon la mira en su cumbre y toca Anclar.</p>
+    </div>
+    <p class="note" id="calIntro" style="margin-top:0">Elige un volcán, cerro o antena que veas claramente. Luego pon la mira justo en su cumbre y toca <b>Calibrar</b>. El visor calcula cuánto se desvía tu brújula y tu inclinación.</p>
     <div id="calCur"></div>
     <h3>Hitos cercanos</h3>
     <div id="calList" class="list"><div class="empty">Buscando volcanes y cerros…</div></div>
@@ -285,6 +295,12 @@ h3{font:700 20px/1.2 var(--num);margin:22px 0 8px}
     <button id="dlDem" class="btn sm">Descargar terreno</button>
     <div class="bar hidden" id="dlBar"><i></i></div><div class="note" id="dlMsg"></div>
     <button id="bInstall" class="btn sm hidden">Instalar como app</button>
+
+    <h3>Rumbo</h3>
+    <div class="field"><label for="sRumbo">Modo de rumbo<small>Vehículo usa el giroscopio anclado a una referencia</small></label><select id="sRumbo"><option value="brujula">Brújula</option><option value="vehiculo">Vehículo</option></select></div>
+    <p class="note">El teléfono entrega la orientación por dos vías. Si el rumbo sale corrido o al revés, compara las dos aquí en vivo con la dirección real y elige la que marque bien.</p>
+    <div class="field"><label for="sSrc">Fuente de orientación</label><select id="sSrc"><option value="auto">Automática</option><option value="sensor">Sensor de orientación</option><option value="evento">Eventos del navegador</option></select></div>
+    <pre id="liveSrc" class="note" style="white-space:pre-wrap;font:600 16px/1.5 var(--num);color:var(--ink);background:var(--forest2);border-radius:10px;padding:10px 12px">—</pre>
 
     <h3>Diagnóstico</h3>
     <div id="diag" class="note"></div>
