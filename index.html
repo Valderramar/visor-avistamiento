@@ -134,6 +134,8 @@ h3{font:700 20px/1.2 var(--num);margin:22px 0 8px}
 .empty{color:var(--muted);text-align:center;padding:28px 10px}
 .bar{height:8px;background:var(--forest2);border-radius:4px;overflow:hidden;margin:8px 0}
 .bar i{display:block;height:100%;background:var(--vest);width:0}
+.upd{position:fixed;left:12px;right:12px;top:calc(var(--st) + 128px);z-index:55;display:flex;align-items:center;gap:10px;background:var(--forest);border:1px solid var(--vest);border-radius:14px;padding:8px 8px 8px 14px;box-shadow:0 6px 18px rgba(0,0,0,.4);max-width:460px;margin:0 auto}
+.upd span{flex:1;font-weight:600}
 #toast{position:fixed;left:50%;bottom:calc(var(--sb) + 150px);transform:translateX(-50%);z-index:60;background:#08170f;border:1px solid var(--line);padding:10px 16px;border-radius:12px;font-size:15px;max-width:90vw;text-align:center;opacity:0;transition:opacity .2s;pointer-events:none}
 #toast.on{opacity:1}
 .spin{display:inline-block;width:18px;height:18px;border:2px solid var(--line);border-top-color:var(--fire);border-radius:50%;animation:sp 0.8s linear infinite;vertical-align:-3px}
@@ -304,9 +306,11 @@ h3{font:700 20px/1.2 var(--num);margin:22px 0 8px}
 
     <h3>Diagnóstico</h3>
     <div id="diag" class="note"></div>
+    <button id="bUpd" class="btn sm">Buscar actualización</button>
   </div>
 </section>
 
+<div id="upd" class="upd hidden" role="status"><span id="updTxt">Versión nueva disponible</span><button id="updGo" class="btn sm lime">Actualizar</button><button id="updX" class="x" aria-label="Más tarde" style="width:40px;height:40px">✕</button></div>
 <div id="toast" role="status"></div>
 
 <script src="leaflet.js"></script>

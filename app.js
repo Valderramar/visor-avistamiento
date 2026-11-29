@@ -1,7 +1,7 @@
 /* Visor de avistamiento: interfaz, sensores, terreno, mapa y bitácora. */
 {
 'use strict';
-const VERSION = '1.4.0';
+const VERSION = '1.5.0';
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const parseNum = s => parseFloat(String(s ?? '').trim().replace('−', '-').replace(',', '.'));
@@ -939,6 +939,41 @@ $('#bCalTxt').textContent = vehicle() ? 'Anclar' : 'Calibrar';
 setInterval(tick, 80);
 setInterval(updStatus, 1000);
 updStatus();
-if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => { });
+if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).catch(() => { });
+
+/* ---------- Actualización automática ---------- */
+let updBusy = false;
+async function checkUpdate(manual) {
+  if (updBusy) return;
+  try {
+    const r = await fetch('version.json?t=' + Date.now(), { cache: 'no-store' });
+    if (!r.ok) throw new Error(r.status);
+    const v = String((await r.json()).version || '');
+    if (!v || v === VERSION) { if (manual) toast('Ya tienes la última versión (' + VERSION + ')'); return; }
+    let tried = null; try { tried = sessionStorage.getItem('visor.upd'); } catch (e) { }
+    if (!S.started && tried !== v) return applyUpdate(v);
+    $('#updTxt').textContent = 'Versión ' + v + ' disponible';
+    $('#upd').classList.remove('hidden');
+  } catch (e) { if (manual) toast('Sin conexión para buscar actualizaciones'); }
+}
+async function applyUpdate(v) {
+  updBusy = true;
+  try { sessionStorage.setItem('visor.upd', v || ''); } catch (e) { }
+  try {
+    const reg = navigator.serviceWorker && await navigator.serviceWorker.getRegistration();
+    if (reg) {
+      await reg.update();
+      const w = reg.installing || reg.waiting;
+      if (w) await new Promise(res => { const t = setTimeout(res, 4000); navigator.serviceWorker.addEventListener('controllerchange', () => { clearTimeout(t); res(); }, { once: true }); });
+    }
+  } catch (e) { }
+  location.reload();
+}
+$('#updGo').addEventListener('click', () => applyUpdate($('#updTxt').textContent.replace(/\D+([\d.]+).*/, '$1')));
+$('#updX').addEventListener('click', () => $('#upd').classList.add('hidden'));
+$('#bUpd').addEventListener('click', () => checkUpdate(true));
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') checkUpdate(); });
+setInterval(checkUpdate, 10 * 60 * 1000);
+checkUpdate();
 window.__visor = { S, Geo, DEM, fix, compute, castRay, report, kml };
 }
