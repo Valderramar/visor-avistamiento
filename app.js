@@ -1,7 +1,7 @@
 /* Visor de avistamiento: interfaz, sensores, terreno, mapa y bitácora. */
 {
 'use strict';
-const VERSION = '1.6.0';
+const VERSION = '1.7.0';
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const parseNum = s => parseFloat(String(s ?? '').trim().replace('−', '-').replace(',', '.'));
@@ -364,8 +364,18 @@ async function overpass(q) {
   if (!r.ok) throw new Error('overpass');
   return (await r.json()).elements || [];
 }
-const SIDE = { N: 'norte', NE: 'nororiente', E: 'oriente', SE: 'suroriente', S: 'sur', SO: 'surponiente', O: 'poniente', NO: 'norponiente' };
-const ROSE8 = ['N', 'NE', 'E', 'SE', 'S', 'SO', 'O', 'NO'];
+/* Puntos cardinales con W (oeste) para no confundir la O con un cero por radio. */
+const ROSE8 = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];
+const vecCard = v => Geo.cardinal(Math.atan2(v[0], v[1]) * Geo.R2D);
+/* Extremos del tramo desde el nombre de Vialidad: "Cruce Ruta 5 (Paillaco) - Cruce Ruta 202 (Valdivia)" -> Paillaco, Valdivia. */
+function tramoEnds(desc) {
+  const t = String(desc || '').replace(/^.*?sector:\s*/i, '');
+  const parts = t.split(/\s+[-–]\s+/);
+  if (parts.length < 2) return null;
+  const clean = p => { p = p.trim(); const m = p.match(/^(.*?)\s*\(([^)]*)\)\s*$/); if (m) return /l[ií]mite|cruce|acceso/i.test(m[2]) || !m[2].trim() ? m[1].trim() : m[2].trim(); return p; };
+  const a = clean(parts[0]), b = clean(parts[parts.length - 1]);
+  return a && b ? [a, b] : null;
+}
 const card8 = b => ROSE8[Math.round(Geo.norm360(b) / 45) % 8];
 const ROAD_W = { motorway: 3, trunk: 3, primary: 2, secondary: 1.5, tertiary: 1.2, unclassified: 1 };
 const roadName = t => {
@@ -393,10 +403,10 @@ function roadInfo(lat, lon, ways, miles) {
   if (!best) return null;
   const { d, Q, t } = best, L = Math.hypot(best.u[0], best.u[1]), u = [best.u[0] / L, best.u[1] / L];
   const r = { name: best.nm, d, src: 'OpenStreetMap' };
-  if (d >= 25) r.side = SIDE[card8(Math.atan2(-Q[0], -Q[1]) * Geo.R2D)];
+  if (d >= 25) r.side = card8(Math.atan2(-Q[0], -Q[1]) * Geo.R2D);
   const oneway = t.oneway === 'yes' || t.oneway === '1' || t.oneway === '-1' || (t.highway === 'motorway' && t.oneway !== 'no');
   let dir = oneway ? (t.oneway === '-1' ? [-u[0], -u[1]] : u) : ((u[0] * -Q[1] - u[1] * -Q[0]) < 0 ? u : [-u[0], -u[1]]);
-  r.sentido = Math.abs(dir[1]) >= Math.abs(dir[0]) ? (dir[1] < 0 ? 'norte–sur' : 'sur–norte') : (dir[0] > 0 ? 'poniente–oriente' : 'oriente–poniente');
+  r.dirCard = vecCard(dir); r.doble = oneway;
   /* Kilómetro: hitos a menos de 80 m de un camino con el mismo nombre, proyectados sobre el eje local del camino. */
   const same = ways.filter(w => roadName(w.tags || {}) === best.nm && w.geometry);
   const near = m => { const P = E(m.lat, m.lon); let md = Infinity; for (const w of same) { const g = w.geometry; for (let i = 0; i < g.length - 1; i++) { const A = E(g[i].lat, g[i].lon), B = E(g[i + 1].lat, g[i + 1].lon), ux = B[0] - A[0], uy = B[1] - A[1], L2 = ux * ux + uy * uy || 1; const tt = Math.max(0, Math.min(1, ((P[0] - A[0]) * ux + (P[1] - A[1]) * uy) / L2)); md = Math.min(md, Math.hypot(P[0] - A[0] - tt * ux, P[1] - A[1] - tt * uy)); } } return md; };
@@ -445,10 +455,13 @@ async function vialidad(lat, lon) {
   const { d, Q } = best, L = Math.hypot(best.v[0], best.v[1]), v = [best.v[0] / L, best.v[1] / L];
   const r = { name: rolName(best.rol), desc: best.desc, d, src: 'Vialidad MOP' };
   if (isFinite(best.m)) r.km = best.m / 1000;
-  if (d >= 25) r.side = SIDE[card8(Math.atan2(-Q[0], -Q[1]) * Geo.R2D)];
+  if (d >= 25) r.side = card8(Math.atan2(-Q[0], -Q[1]) * Geo.R2D);
   const cz = best.cz.toUpperCase();
-  const dir = cz.startsWith('D') ? v : cz.startsWith('I') ? [-v[0], -v[1]] : ((v[0] * -Q[1] - v[1] * -Q[0]) < 0 ? v : [-v[0], -v[1]]);
-  r.sentido = Math.abs(dir[1]) >= Math.abs(dir[0]) ? (dir[1] < 0 ? 'norte–sur' : 'sur–norte') : (dir[0] > 0 ? 'poniente–oriente' : 'oriente–poniente');
+  const fwd = cz.startsWith('D') ? true : cz.startsWith('I') ? false : (v[0] * -Q[1] - v[1] * -Q[0]) < 0;
+  const dir = fwd ? v : [-v[0], -v[1]];
+  r.dirCard = vecCard(dir);
+  const ends = tramoEnds(best.desc);
+  if (ends) r.toward = fwd ? ends[1] : ends[0];
   r.doble = cz.startsWith('D') || cz.startsWith('I');
   return r;
 }
@@ -469,27 +482,28 @@ async function enrich(res) {
   const e = S.log.find(x => x.id === res.id);
   if (e) { e.sector = res.sector; e.ref = res.ref; e.road = res.road; saveLog(); }
 }
-const refLine = r => 'A ' + km(r.d) + ' al ' + r.dir + ' de ' + r.name + ' (' + (PLACE[r.place] || r.place) + ')';
-const roadLine = r => {
-  const p = [r.name];
-  if (r.km != null) p.push('km ' + nf(r.km, 1)); else if (r.kmNear != null) p.push('cerca del km ' + nf(r.kmNear, 0) + ' (a ' + km(r.kmNearD) + ')');
-  p.push(r.side ? 'costado ' + r.side + ' a ' + km(r.d) : 'sobre la ruta');
-  p.push((r.doble === false ? 'pista' : 'calzada') + ' sentido ' + r.sentido);
-  return p.join(' · ');
-};
-const dms = (lat, lon) => Geo.toDMS(lat, 'N', 'S') + ' ' + Geo.toDMS(lon, 'E', 'O');
+const placeLbl = r => r.name + ' (' + (PLACE[r.place] || r.place) + ')';
+const refLine = r => km(r.d) + ' al ' + r.dir + ' de ' + placeLbl(r);
+const roadKm = r => r.name + (r.km != null ? ', km ' + nf(r.km, 1) : r.kmNear != null ? ', cerca del km ' + nf(r.kmNear, 0) : '');
+const roadPos = r => (r.side ? km(r.d) + ' al ' + r.side + ' de la ruta' : 'Sobre la ruta') + ', del lado de la ' + (r.doble ? 'calzada' : 'pista') + ' que va ' + (r.toward ? 'hacia ' + r.toward + ' (' + r.dirCard + ')' : r.dirCard ? 'hacia el ' + r.dirCard : 'en sentido ' + (r.sentido || '—'));
+const roadLine = r => roadKm(r) + '. ' + roadPos(r);
+const dms = (lat, lon) => Geo.toDMS(lat, 'N', 'S') + ' ' + Geo.toDMS(lon, 'E', 'W');
+const sectorName = s => s ? [s.loc, s.comuna && s.comuna !== s.loc ? 'comuna de ' + s.comuna : (s.comuna && !s.loc ? 'comuna de ' + s.comuna : '')].filter(Boolean).join(', ') : '';
 function renderSector(res) {
   const box = $('#secBox'); if (!box) return;
   if (res.secErr) { box.innerHTML = '<span class="sub">Sin conexión para buscar el sector. Las coordenadas siguen siendo válidas.</span>'; return; }
-  const s = res.sector || {};
-  let h = '<b>' + esc([s.loc, s.comuna].filter(Boolean).join(', ') || 'Sector sin nombre') + '</b>';
-  if (s.region) h += '<div class="sub">' + esc(s.region) + '</div>';
-  if (res.ref) {
-    if (res.ref.near) h += '<div style="margin-top:6px">' + esc(refLine(res.ref.near)) + '</div>';
-    if (res.ref.major) h += '<div>' + esc(refLine(res.ref.major)) + '</div>';
+  const s = res.sector || {}, rows = [];
+  const sec = sectorName(s);
+  rows.push(['Sector', (sec || 'Sin nombre') + (s.region ? '. ' + s.region : '')]);
+  if (res.ref && res.ref.near) rows.push(['Desde ' + res.ref.near.name, km(res.ref.near.d) + ' al ' + res.ref.near.dir + ' (' + (PLACE[res.ref.near.place] || res.ref.near.place) + ')']);
+  if (res.ref && res.ref.major) rows.push(['Desde ' + res.ref.major.name, km(res.ref.major.d) + ' al ' + res.ref.major.dir + ' (' + (PLACE[res.ref.major.place] || res.ref.major.place) + ')']);
+  if (res.road) {
+    rows.push(['Ruta', roadKm(res.road)]);
+    rows.push(['Posición', roadPos(res.road)]);
+    if (res.road.desc) rows.push(['Tramo', res.road.desc]);
   }
-  if (res.road) h += '<div style="margin-top:6px;padding-top:6px;border-top:1px solid var(--line)"><b style="font-size:16px">' + esc(roadLine(res.road)) + '</b>' + (res.road.desc ? '<div class="sub">' + esc(res.road.desc) + '</div>' : '') + '<div class="sub">Fuente: ' + esc(res.road.src || 'OpenStreetMap') + '</div></div>';
-  box.innerHTML = h;
+  box.innerHTML = '<dl class="refs">' + rows.map(([k, v]) => '<dt>' + esc(k) + '</dt><dd>' + esc(v) + '</dd>').join('') + '</dl>' +
+    (res.road ? '<div class="sub" style="margin-top:6px">Ruta y km: ' + esc(res.road.src || 'OpenStreetMap') + '. Distancias medidas desde el punto estimado.</div>' : '');
 }
 function howText(res) {
   if (res.how === 'cal') return 'calibrado con ' + res.calName;
@@ -506,12 +520,12 @@ function report(res) {
     out.push('Decimal: ' + ll(res.hit.lat, res.hit.lon));
     out.push('UTM ' + utmStr(res.hit.lat, res.hit.lon) + ' · cota ' + Math.round(res.hit.h) + ' m');
     out.push('Distancia ' + km(res.hit.d) + (res.near != null ? ' (entre ' + km(res.near) + ' y ' + (res.far != null ? km(res.far) : 'más de ' + km(res.maxD)) + ')' : ''));
-    const sc = res.sector; if (sc && (sc.loc || sc.comuna)) out.push('Sector: ' + [sc.loc, sc.comuna].filter(Boolean).join(', '));
+    const sc = res.sector; if (sc && (sc.loc || sc.comuna)) out.push('Sector: ' + sectorName(sc) + (sc.region ? ', ' + sc.region : ''));
     if (res.ref) {
-      if (res.ref.near) out.push('Ref.: ' + refLine(res.ref.near));
-      if (res.ref.major) out.push('Ref.: ' + refLine(res.ref.major));
+      if (res.ref.near) out.push('Ref.: a ' + refLine(res.ref.near));
+      if (res.ref.major) out.push('Ref.: a ' + refLine(res.ref.major));
     }
-    if (res.road) out.push('Ruta: ' + roadLine(res.road));
+    if (res.road) { out.push('Ruta: ' + roadKm(res.road)); out.push('Posición: ' + roadPos(res.road)); }
     out.push('Mapa: https://www.google.com/maps/search/?api=1&query=' + res.hit.lat.toFixed(5) + ',' + res.hit.lon.toFixed(5));
   } else out.push('Sin punto sobre el terreno: solo rumbo.');
   out.push('Corrección: ' + howText(res));
@@ -610,7 +624,7 @@ function renderResult(res) {
   if (res.err) h += '<div class="warnbox">' + esc(res.err) + '</div>';
   else if (!res.hit) h += '<div class="warnbox">La línea de vista no toca el terreno dentro de ' + esc(km(res.maxD || num('range') * 1000)) + '. Puede que apuntaras sobre el horizonte o a la columna en vez de su base. Igual puedes guardar el rumbo para cruzarlo con otra visual.</div>';
   if (res.hit) {
-    h += '<div class="sub">Coordenadas WGS84</div><div class="big">' + esc(Geo.toDMS(res.hit.lat, 'N', 'S')) + '<br>' + esc(Geo.toDMS(res.hit.lon, 'E', 'O')) + '</div>';
+    h += '<div class="sub">Coordenadas WGS84</div><div class="big">' + esc(Geo.toDMS(res.hit.lat, 'N', 'S')) + '<br>' + esc(Geo.toDMS(res.hit.lon, 'E', 'W')) + '</div>';
     h += '<div class="sub" style="font-size:16px">' + esc(ll(res.hit.lat, res.hit.lon)) + '</div>';
     h += '<div class="utm" style="margin:6px 0 12px">UTM ' + esc(utmStr(res.hit.lat, res.hit.lon)) + '</div>';
     h += '<div class="sector" id="secBox"><span class="spin"></span> Buscando sector y localidad de referencia…</div>';
@@ -795,7 +809,7 @@ function doCross() {
   const sa = num('sigAz') * Geo.D2R, sinA = Math.max(0.05, Math.sin(c.angle * Geo.D2R));
   const err = Math.hypot(c.d1 * sa, c.d2 * sa) / sinA;
   const cross = { type: 'cross', id: 'x' + Date.now().toString(36), t: Date.now(), point: { lat: c.lat, lon: c.lon }, angle: c.angle, err, from: [a.id, b.id] };
-  let h = '<div class="sector"><div class="sub">Cruce de rumbos</div><div class="big">' + esc(Geo.toDMS(c.lat, 'N', 'S')) + '<br>' + esc(Geo.toDMS(c.lon, 'E', 'O')) + '</div><div class="sub" style="font-size:16px">' + esc(ll(c.lat, c.lon)) + '</div><div class="utm">UTM ' + esc(utmStr(c.lat, c.lon)) + '</div>';
+  let h = '<div class="sector"><div class="sub">Cruce de rumbos</div><div class="big">' + esc(Geo.toDMS(c.lat, 'N', 'S')) + '<br>' + esc(Geo.toDMS(c.lon, 'E', 'W')) + '</div><div class="sub" style="font-size:16px">' + esc(ll(c.lat, c.lon)) + '</div><div class="utm">UTM ' + esc(utmStr(c.lat, c.lon)) + '</div>';
   h += '<div class="sub" style="margin-top:6px">Ángulo de cruce ' + esc(nf(c.angle, 0)) + '° · a ' + esc(km(c.d1)) + ' y ' + esc(km(c.d2)) + ' de cada observador · error aprox. ±' + esc(km(err)) + '</div></div>';
   if (c.angle < 25 || c.angle > 155) h += '<div class="warnbox">Cruce muy cerrado: un grado de error mueve mucho el punto. Busca una visual más perpendicular.</div>';
   h += '<div class="map" id="crossMap" style="height:260px"></div><div class="actions" style="margin-top:0"><button class="btn" id="xCopy">Copiar</button><button class="btn lime" id="xSave">Guardar cruce</button></div>';

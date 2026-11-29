@@ -22,7 +22,7 @@
     const x = Math.cos(p1) * Math.sin(p2) - Math.sin(p1) * Math.cos(p2) * Math.cos(dl);
     return norm360(Math.atan2(y, x) * R2D);
   }
-  const ROSE = ['N', 'NNE', 'NE', 'ENE', 'E', 'ESE', 'SE', 'SSE', 'S', 'SSO', 'SO', 'OSO', 'O', 'ONO', 'NO', 'NNO'];
+  const ROSE = ['N', 'NNE', 'NE', 'ENE', 'E', 'ESE', 'SE', 'SSE', 'S', 'SSW', 'SW', 'WSW', 'W', 'WNW', 'NW', 'NNW'];
   const cardinal = b => ROSE[Math.round(norm360(b) / 22.5) % 16];
 
   /* Curvatura terrestre con refracción: cuánto "sube" un rayo horizontal sobre el terreno a distancia d. */
