@@ -1,5 +1,5 @@
 /* Service worker: la app funciona sin señal y guarda el terreno descargado. */
-const V = 'visor-v1.5.1';
+const V = 'visor-v1.6.0';
 const SHELL = ['./', 'index.html', 'version.json', 'app.js', 'geo.js', 'decl.js', 'leaflet.js', 'leaflet.css', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png', 'icon-maskable-512.png'];
 self.addEventListener('install', e => { e.waitUntil(caches.open(V).then(c => c.addAll(SHELL))); self.skipWaiting(); });
 self.addEventListener('activate', e => {

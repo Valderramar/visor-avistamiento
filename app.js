@@ -1,7 +1,7 @@
 /* Visor de avistamiento: interfaz, sensores, terreno, mapa y bitácora. */
 {
 'use strict';
-const VERSION = '1.5.1';
+const VERSION = '1.6.0';
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const parseNum = s => parseFloat(String(s ?? '').trim().replace('−', '-').replace(',', '.'));
@@ -259,7 +259,19 @@ function tick() {
     $('#az').textContent = '—'; $('#el').textContent = '—'; $('#card').textContent = '';
     chip($('#stab'), 'bad', S.relative ? 'Sin brújula' : 'Sin sensor');
   }
-  $('#bFix').disabled = !(m && o && (S.mode === 'cal' || !vehicle() || S.anchor));
+  const vUn = vehicle() && !S.anchor && S.mode !== 'cal';
+  if (vUn) {
+    $('#bFix').textContent = 'Anclar'; $('#bFix').classList.add('cal'); $('#bFix').disabled = !m;
+    const c = vehicleCourse();
+    $('#guide').classList.remove('hidden');
+    $('#gName').textContent = 'Primero ancla el rumbo';
+    $('#gDelta').textContent = c.err ? 'Vehículo detenido' : 'Camino ' + nf(c.az, 0) + '° ' + Geo.cardinal(c.az) + ' · ' + Math.round(c.speed * 3.6) + ' km/h ✓';
+    $('#gInfo').textContent = c.err ? 'Avanza recto a más de 15 km/h y apunta al centro del camino, o toca Anclar para usar un hito.' : 'Apunta la mira al centro del camino, lejos, y toca Anclar.';
+    S.vUnShown = true;
+  } else {
+    if (S.vUnShown) { S.vUnShown = false; if (S.mode !== 'cal') { $('#guide').classList.add('hidden'); $('#bFix').textContent = 'Fijar'; $('#bFix').classList.remove('cal'); } }
+    $('#bFix').disabled = !(m && o);
+  }
   if (openId === 'sh-set') liveDiag(o);
 }
 function liveDiag(o) {
@@ -293,6 +305,12 @@ function updStatus() {
 
 /* ---------- Fijar y calcular ---------- */
 async function fix(manual) {
+  if (!manual && vehicle() && !S.anchor && S.mode !== 'cal') {
+    const c = vehicleCourse();
+    if (!c.err) return anchorCourse();
+    toast('Detenido: elige un hito visible para anclar, o avanza recto y apunta al camino.', 3600);
+    return openCal();
+  }
   const o = observer();
   if (!o) return toast('Esperando posición GPS…');
   if (S.mode === 'cal' && !manual) return calibrate(o);
@@ -661,7 +679,7 @@ function anchorCourse() {
   S.anchor = { dAz: signed(c.az - raw.az), dEl: 0, name: 'rumbo del vehículo ' + nf(c.az, 0) + '°', t: Date.now() };
   if (navigator.vibrate) navigator.vibrate([30, 60, 30]);
   closeSheet();
-  toast('Rumbo anclado al camino (' + nf(c.az, 0) + '°). Detente, apunta al humo y fija.', 4200);
+  toast('Rumbo anclado al camino (' + nf(c.az, 0) + '°). Ahora apunta al humo y fija (más preciso con el vehículo detenido).', 4200);
 }
 async function openCal() {
   openSheet('sh-cal'); renderCalCur();
