@@ -1,0 +1,21 @@
+const puppeteer = require('puppeteer-core'); const http = require('http'), fs = require('fs'), path = require('path');
+const ROOT = path.resolve(__dirname, '..'); let ver = '1.5.0', vjHits = 0;
+const MIME = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.png': 'image/png', '.json': 'application/json', '.webmanifest': 'application/manifest+json' };
+const srv = http.createServer((q, r) => { let p = decodeURIComponent(q.url.split('?')[0]); if (p.endsWith('/')) p += 'index.html'; if (p === '/version.json') { vjHits++; r.writeHead(200, { 'Content-Type': 'application/json' }); return r.end(JSON.stringify({ version: ver })); } const f = path.join(ROOT, p); if (!fs.existsSync(f)) { r.writeHead(404); return r.end(); } r.writeHead(200, { 'Content-Type': MIME[path.extname(f)] || 'application/octet-stream' }); fs.createReadStream(f).pipe(r); }).listen(8098);
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+(async () => {
+  const b = await puppeteer.launch({ executablePath: require('./_chrome.js'), headless: 'new', args: ['--no-sandbox'] });
+  const pg = await b.newPage(); const errs = []; let navs = 0;
+  pg.on('pageerror', e => errs.push(e.message)); pg.on('framenavigated', f => { if (f === pg.mainFrame()) navs++; });
+  await pg.setRequestInterception(true); pg.on('request', q => new URL(q.url()).hostname === 'localhost' ? q.continue() : q.abort());
+  await pg.goto('http://localhost:8098/'); await sleep(1500);
+  console.log('same version → navs', navs, 'banner hidden', await pg.$eval('#upd', e => e.classList.contains('hidden')));
+  ver = '9.9.9'; navs = 0; await pg.reload(); await sleep(2500);
+  console.log('new version before start → navs (expect 2: reload + auto)', navs, 'banner hidden', await pg.$eval('#upd', e => e.classList.contains('hidden')), 'text', await pg.$eval('#updTxt', e => e.textContent));
+  await sleep(2000); console.log('no loop → navs still', navs);
+  await pg.click('#bStart').catch(() => {}); await sleep(300);
+  await pg.evaluate(() => document.dispatchEvent(new Event('visibilitychange'))); await sleep(800);
+  console.log('after start banner visible', !(await pg.$eval('#upd', e => e.classList.contains('hidden'))));
+  console.log('ERRORS', errs, 'version.json hits', vjHits);
+  await b.close(); srv.close();
+})();
