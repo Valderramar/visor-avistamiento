@@ -105,4 +105,5 @@ for (const [k, c] of cells) {
 }
 const index = { v: new Date().toISOString().slice(0, 16).replace(/\D/g, ''), date: new Date().toISOString(), source: 'Dirección de Vialidad, MOP (Red_Vial, ArcGIS Online)', cell: 0.1, regions, cells: [...cells.keys()].sort() };
 fs.writeFileSync(path.join(OUT, 'index.json'), JSON.stringify(index));
+fs.writeFileSync(path.join(OUT, 'pack.json'), JSON.stringify(Object.fromEntries([...cells].map(([k, c]) => [k, { r: c.r, l: c.l }]))));
 console.log(`Listo: ${cells.size} celdas, ${nv} vértices, ${(bytes / 1048576).toFixed(1)} MB`);

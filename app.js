@@ -1,7 +1,7 @@
 /* Visor de avistamiento: interfaz, sensores, terreno, mapa y bitácora. */
 {
 'use strict';
-const VERSION = '1.13.0';
+const VERSION = '1.14.0';
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const parseNum = s => parseFloat(String(s ?? '').trim().replace('−', '-').replace(',', '.'));
@@ -15,17 +15,32 @@ const PLACE = { city: 'ciudad', town: 'pueblo', village: 'localidad', hamlet: 'c
 
 const store = {
   get(k, d) { try { const v = localStorage.getItem(k); return v ? JSON.parse(v) : d; } catch (e) { return d; } },
-  set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) { /* sin almacenamiento */ } }
+  set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); return true; } catch (e) { return false; } }
 };
 const DEF = { eye: 1.6, extra: 0, range: 30, sigAz: 2, sigEl: 0.5, k: 0.13, zone: 'auto', manH: false, hMan: '', fixed: false, fLat: '', fLon: '', calEl: true, base: 'topo', src: 'auto', rumbo: 'brujula', autoDl: true };
+/* Límites: metros, segundos o grados según el nombre. Fuera de ellos el dato se rechaza o se avisa. */
+const LIM = { gpsAcc: 40, gpsEdad: 60, cerca: 300, errDem: 5, agua: 0.3, anclaAviso: 60, anclaMax: 300, giroDeriva: 1, sesgo: 30, incl: 3, tilt: 2, hito: 1, curvaMax: 7200, curvaDist: 500, curvaAmp: 20 };
 const S = {
-  set: Object.assign({}, DEF, store.get('visor.set', {})), cal: store.get('visor.cal', null), log: store.get('visor.log', []), tilt: store.get('visor.tilt', null),
+  set: Object.assign({}, DEF, store.get('visor.set', {})), cal: store.get('visor.cal', null), curva: store.get('visor.curva', null), log: store.get('visor.log', []), tilt: store.get('visor.tilt', null),
   pos: null, buf: { q: [], e: [], g: [] }, lastT: { q: 0, e: 0, g: 0 }, anchor: null, track: [], src: '', evOn: false, qOn: false, mode: 'fix', target: null, ground: null, groundAt: null,
   last: null, demSrc: '—', camErr: null, gpsErr: null, started: false
 };
+/* Al quitar la corrección de inclinación, un hito calibrado con ella puesta conserva su ángulo total. */
+function clearTilt() {
+  const t = S.tilt; S.tilt = null; store.set('visor.tilt', null);
+  if (!t) return;
+  if (S.cal && S.cal.dEl && S.cal.t > t.t) { S.cal.dEl -= t.b; store.set('visor.cal', S.cal); }
+  if (S.anchor && S.anchor.dEl && S.anchor.t > t.t) S.anchor.dEl -= t.b;
+}
+if (S.tilt && S.tilt.m !== 'reciproca') { clearTilt(); S.avisoInicio = 'Se borró la corrección de inclinación hecha sobre una mesa: podía sumar error. Repítela con dos marcas en Ajustes.'; }
+if (S.cal && (Math.abs(signed(S.cal.dAz - S.cal.dec)) > LIM.sesgo || Math.abs(S.cal.dEl || 0) > LIM.incl)) { S.cal = null; store.set('visor.cal', null); S.avisoInicio = 'Se borró una calibración guardada que estaba fuera de rango. Calibra de nuevo con un hito.'; }
 const num = k => { const v = parseNum(S.set[k]); return isFinite(v) ? v : DEF[k]; };
 const saveSet = () => store.set('visor.set', S.set);
 const saveLog = () => store.set('visor.log', S.log);
+const espera = ms => new Promise(r => setTimeout(r, ms));
+/* Con mala señal la red no falla: se queda colgada. Todo pedido tiene un límite. */
+const ft = (u, ms, o) => fetch(u, Object.assign({ signal: AbortSignal.timeout(ms) }, o));
+const getJson = (u, ms = 30000, o) => ft(u, ms, o).then(r => { if (!r.ok) throw new Error(r.status); return r.json(); });
 
 let toastT;
 function toast(msg, ms = 2800) { const t = $('#toast'); t.textContent = msg; t.classList.add('on'); clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove('on'), ms); }
@@ -56,7 +71,7 @@ const DEM = {
   },
   async fetchTile(z, x, y) {
     try {
-      const r = await fetch(this.url(z, x, y), { mode: 'cors' });
+      const r = await ft(this.url(z, x, y), 15000, { mode: 'cors' });
       if (!r.ok) throw new Error(r.status);
       const bmp = await createImageBitmap(await r.blob());
       const c = typeof OffscreenCanvas !== 'undefined' ? new OffscreenCanvas(256, 256) : Object.assign(document.createElement('canvas'), { width: 256, height: 256 });
@@ -94,7 +109,7 @@ const OM = {
     for (let i = 0; i < points.length; i += 100) {
       const c = points.slice(i, i + 100);
       const u = 'https://api.open-meteo.com/v1/elevation?latitude=' + c.map(p => p[0].toFixed(5)).join(',') + '&longitude=' + c.map(p => p[1].toFixed(5)).join(',');
-      const r = await fetch(u);
+      const r = await ft(u, 8000);
       if (!r.ok) throw new Error('Servicio de elevación no disponible (' + r.status + ')');
       const j = await r.json();
       out.push(...j.elevation.map(h => h == null ? NaN : Math.max(0, h)));
@@ -103,7 +118,7 @@ const OM = {
   }
 };
 /* Guarda teselas en el teléfono (service worker) sin decodificarlas, para usarlas sin señal. */
-DEM.warm = function (x, y) { return fetch(this.url(this.z, x, y), { mode: 'cors' }).then(r => r.ok).catch(() => false); };
+DEM.warm = function (x, y) { return ft(this.url(this.z, x, y), 30000, { mode: 'cors' }).then(r => r.ok).catch(() => false); };
 function demTilesAround(lat, lon, r) {
   const n1 = Geo.destination(lat, lon, 0, r), s1 = Geo.destination(lat, lon, 180, r), e1 = Geo.destination(lat, lon, 90, r), w1 = Geo.destination(lat, lon, 270, r);
   const [x0, y0] = Geo.tileXY(n1[0], w1[1], DEM.z), [x1, y1] = Geo.tileXY(s1[0], e1[1], DEM.z), list = [];
@@ -159,12 +174,31 @@ async function castRay(o, h0, az, el, maxD, k) {
 /* Dos fuentes: q = AbsoluteOrientationSensor (cuaternión), e = evento deviceorientationabsolute. */
 function pushVec(v, k) {
   const t = performance.now(), b = S.buf[k];
+  if (k === 'g' && S.lastT.g && t - S.lastT.g > 3000 && (S.gq || !S.lastM || S.cutM > S.lastT.g)) dropAnchor();
   b.push({ t, v }); S.lastT[k] = t;
-  while (b.length && t - b[0].t > 1600) b.shift();
+  while (b.length && t - b[0].t > 2500) b.shift();
 }
-const fresh = k => performance.now() - S.lastT[k] < 900;
+/* El giroscopio es relativo: si se corta, su cero puede cambiar y el ancla deja de valer. */
+function dropAnchor() {
+  if (!S.anchor) return;
+  S.anchor = null;
+  if (vehicle()) toast('Ancla borrada: el giroscopio se interrumpió. Vuelve a anclar antes de medir.', 4200);
+}
+const anchorOk = () => S.anchor && Date.now() - S.anchor.t < LIM.anclaMax * 1000;
+/* Chrome no manda eventos de orientación mientras el giro sea menor a 0,1° (teléfono apoyado): si el acelerómetro sigue llegando, la última lectura vale. */
+addEventListener('devicemotion', e => { const g = e.accelerationIncludingGravity; if (!g || g.x == null) return; const t = performance.now(); if (S.lastM && t - S.lastM > 3000) S.cutM = t; S.lastM = t; });
+const fresh = k => {
+  const n = performance.now(), d = n - S.lastT[k];
+  return d < 900 || (S.lastT[k] > 0 && k !== 'q' && !(k === 'g' && S.gq) && d < 60000 && S.lastM > 0 && n - S.lastM < 500);
+};
+/* Lectura del disparo: crece hacia atrás desde antes del toque mientras la mira estuvo quieta. */
+function shot(ms) {
+  const k = activeSrc(), n = performance.now();
+  if (!fresh(k)) return null;
+  return Geo.ventana(S.buf[k], S.tap && n - S.tap < 1500 ? S.tap : n) || meanVec(ms);
+}
 /* Ángulos del eje de la cámara, con el error del sensor de inclinación descontado (calibración tipo clinómetro). */
-function rawOf(m) { const r = Geo.vecToAngles(m.v); if (S.tilt && isFinite(S.tilt.b)) r.el -= S.tilt.b; return r; }
+function rawOf(m) { const r = Geo.vecToAngles(m.v); if (S.curva && !vehicle()) r.az = Desvio.quita(S.curva, r.az); if (S.tilt && isFinite(S.tilt.b)) r.el -= S.tilt.b; return r; }
 const vehicle = () => S.set.rumbo === 'vehiculo';
 function activeSrc() {
   if (vehicle()) return 'g';
@@ -177,7 +211,8 @@ function meanVec(ms, k) {
   k = k || activeSrc();
   const now = performance.now();
   if (!fresh(k)) return null;
-  const xs = S.buf[k].filter(s => now - s.t <= ms);
+  let xs = S.buf[k].filter(s => now - s.t <= ms);
+  if (!xs.length) xs = S.buf[k].slice(-1);
   if (!xs.length) return null;
   let x = 0, y = 0, z = 0;
   for (const s of xs) { x += s.v[0]; y += s.v[1]; z += s.v[2]; }
@@ -199,7 +234,7 @@ function startOrientation() {
   if ('RelativeOrientationSensor' in window) {
     try {
       const r = new RelativeOrientationSensor({ frequency: 30, referenceFrame: 'device' });
-      r.addEventListener('reading', () => { if (!S.gq) { S.gq = true; S.buf.g = []; } pushVec(Geo.camFromQuat(r.quaternion), 'g'); });
+      r.addEventListener('reading', () => { if (!S.gq) { S.gq = true; S.buf.g = []; dropAnchor(); } pushVec(Geo.camFromQuat(r.quaternion), 'g'); });
       r.addEventListener('error', () => { try { r.stop(); } catch (e) { } });
       r.start();
     } catch (e) { /* sin sensor relativo */ }
@@ -231,15 +266,20 @@ async function startCamera() {
 }
 function startGPS() {
   if (!navigator.geolocation) { S.gpsErr = 'Sin GPS en este navegador'; return; }
-  navigator.geolocation.watchPosition(p => {
+  const onPos = p => {
     const c = p.coords;
     S.pos = { lat: c.latitude, lon: c.longitude, acc: c.accuracy, alt: c.altitude, t: Date.now() }; S.gpsErr = null;
     S.track.push({ t: Date.now(), lat: c.latitude, lon: c.longitude, hd: c.heading, sp: c.speed });
     while (S.track.length && Date.now() - S.track[0].t > 8000) S.track.shift();
     updGround();
     autoPrefetch();
-  }, e => { S.gpsErr = e.code === 1 ? 'Permiso de ubicación denegado' : 'Sin señal GPS'; }, { enableHighAccuracy: true, maximumAge: 3000, timeout: 30000 });
+  };
+  const onErr = e => { S.gpsErr = e.code === 1 ? 'Permiso de ubicación denegado' : 'Sin señal GPS'; };
+  navigator.geolocation.watchPosition(onPos, onErr, { enableHighAccuracy: true, maximumAge: 3000, timeout: 30000 });
+  /* Si el teléfono está quieto y no llegan lecturas, se pide una para que la antigüedad sea real. */
+  setInterval(() => { if (!document.hidden && S.pos && gpsAge(S.pos) > 20) navigator.geolocation.getCurrentPosition(onPos, onErr, { enableHighAccuracy: true, maximumAge: 0, timeout: 15000 }); }, 20000);
 }
+const gpsAge = o => o && !o.fixed && o.t ? (Date.now() - o.t) / 1000 : 0;
 function observer() {
   if (S.set.fixed) {
     const la = parseNum(S.set.fLat), lo = parseNum(S.set.fLon);
@@ -262,13 +302,38 @@ async function updGround(force) {
   try { S.ground = await groundAt(o); S.groundAt = { lat: o.lat, lon: o.lon }; } finally { groundBusy = false; }
 }
 async function wake() { try { if (navigator.wakeLock) S.wl = await navigator.wakeLock.request('screen'); } catch (e) { } }
-document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && S.started) wake(); });
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState !== 'visible') { S.anclaPerdida = S.anclaPerdida || !!S.anchor; S.anchor = null; return; }
+  if (S.started) wake();
+  if (S.anclaPerdida) { S.anclaPerdida = false; if (vehicle()) toast('Ancla borrada al salir de la app. Vuelve a anclar antes de medir.', 4200); }
+});
 
 const declHere = o => { o = o || observer(); return Geo.declination(window.DECL, o ? o.lat : -41.47, o ? o.lon : -72.94, Geo.decimalYear(new Date())); };
+/* La curva vale poco tiempo y cerca de donde se midió: Android puede recalibrar el magnetómetro y el entorno cambia. */
+const curvaOk = () => {
+  const c = S.curva, o = observer();
+  return Date.now() - c.t < LIM.curvaMax * 1000 && !(o && c.lat != null && Geo.distance(o.lat, o.lon, c.lat, c.lon) > LIM.curvaDist);
+};
+/* Al poner o quitar la curva, la calibración con hito se traduce para que siga dando justo en ese hito. */
+function setCurva(n) {
+  if (!S.curva && !n) return;
+  if (S.cal) {
+    if (S.cal.az == null) S.cal = null;
+    else {
+      let m = Geo.norm360(S.cal.az - S.cal.dAz);
+      if (S.curva) m = Desvio.pone(S.curva, m);
+      if (n) m = Desvio.quita(n, m);
+      S.cal.dAz = signed(S.cal.az - m);
+    }
+    store.set('visor.cal', S.cal);
+  }
+  S.curva = n; store.set('visor.curva', n); updStatus();
+}
 const calOk = () => !vehicle() && S.cal && (!S.cal.src || S.cal.src === activeSrc());
-const ago = t => { const s = Math.round((Date.now() - t) / 1000); return s < 90 ? s + ' s' : Math.round(s / 60) + ' min'; };
+const dur = s => s < 90 ? Math.round(s) + ' s' : Math.round(s / 60) + ' min';
+const ago = t => dur((Date.now() - t) / 1000);
 function correct(raw, o) {
-  if (vehicle()) return S.anchor ? { az: Geo.norm360(raw.az + S.anchor.dAz), el: raw.el + (S.anchor.dEl || 0), how: 'anchor' } : null;
+  if (vehicle()) return anchorOk() ? { az: Geo.norm360(raw.az + S.anchor.dAz), el: raw.el + (S.anchor.dEl || 0), how: 'anchor' } : null;
   if (calOk()) return { az: Geo.norm360(raw.az + S.cal.dAz), el: raw.el + (S.cal.dEl || 0), how: 'cal' };
   const dec = declHere(o);
   return { az: Geo.norm360(raw.az + dec), el: raw.el, how: 'decl', dec };
@@ -297,12 +362,12 @@ function tick() {
     $('#az').textContent = '—'; $('#el').textContent = '—'; $('#card').textContent = '';
     chip($('#stab'), 'bad', S.relative ? 'Sin brújula' : 'Sin sensor');
   }
-  const vUn = vehicle() && !S.anchor && S.mode !== 'cal';
+  const vUn = vehicle() && !anchorOk() && S.mode !== 'cal';
   if (vUn) {
     $('#bFix').textContent = 'Anclar'; $('#bFix').classList.add('cal'); $('#bFix').disabled = !m;
     const c = vehicleCourse();
     $('#guide').classList.remove('hidden');
-    $('#gName').textContent = 'Primero ancla el rumbo';
+    $('#gName').textContent = S.anchor ? 'El ancla venció: ancla de nuevo' : 'Primero ancla el rumbo';
     $('#gDelta').textContent = c.err ? 'Vehículo detenido' : 'Camino ' + nf(c.az, 0) + '° ' + Geo.cardinal(c.az) + ' · ' + Math.round(c.speed * 3.6) + ' km/h ✓';
     $('#gInfo').textContent = c.err ? 'Avanza recto a más de 15 km/h y apunta al centro del camino, o toca Anclar para usar un hito.' : 'Apunta la mira al centro del camino, lejos, y toca Anclar.';
     S.vUnShown = true;
@@ -324,26 +389,28 @@ function liveDiag(o) {
 }
 function updStatus() {
   const o = observer();
+  if (S.curva && !curvaOk()) { setCurva(null); toast('La corrección de la brújula venció. Repite la vuelta de ida y regreso.', 4200); }
+  const cor = S.curva ? ' · corregida' : '';
   chip($('#sMode'), vehicle() ? 'ok' : '', vehicle() ? 'Modo vehículo' : 'Modo brújula');
   if (S.set.fixed && o && o.fixed) chip($('#sGps'), 'ok', 'Posición fija');
-  else if (S.pos) chip($('#sGps'), S.pos.acc <= 15 ? 'ok' : S.pos.acc <= 40 ? 'mid' : 'bad', 'GPS ±' + Math.round(S.pos.acc) + ' m');
+  else if (S.pos) { const v = gpsAge(S.pos); chip($('#sGps'), v > LIM.gpsEdad || S.pos.acc > LIM.gpsAcc ? 'bad' : S.pos.acc <= 15 ? 'ok' : 'mid', 'GPS ±' + km(S.pos.acc) + (v > LIM.gpsEdad ? ' · hace ' + dur(v) : '')); }
   else chip($('#sGps'), S.gpsErr ? 'bad' : '', S.gpsErr || 'GPS…');
   if (S.ground && isFinite(S.ground.h)) chip($('#sAlt'), S.ground.src === 'GPS' ? 'mid' : 'ok', 'Cota ' + Math.round(S.ground.h) + ' m');
   else chip($('#sAlt'), '', 'Cota…');
   if (vehicle()) {
     const age = S.anchor ? (Date.now() - S.anchor.t) / 1000 : Infinity;
-    chip($('#sCal'), age < 90 ? 'ok' : age < 300 ? 'mid' : 'bad', S.anchor ? 'Vehículo · anclado hace ' + ago(S.anchor.t) : 'Vehículo · sin anclar');
+    chip($('#sCal'), age < LIM.anclaAviso ? 'ok' : age < LIM.anclaMax ? 'mid' : 'bad', !S.anchor ? 'Vehículo · sin anclar' : anchorOk() ? 'Vehículo · anclado hace ' + ago(S.anchor.t) : 'Vehículo · ancla vencida');
   }
   else if (S.cal && !calOk()) chip($('#sCal'), 'mid', 'Calibración de otra fuente');
   else if (S.cal) {
     const age = (Date.now() - S.cal.t) / 3.6e6;
-    chip($('#sCal'), age < 8 ? 'ok' : 'mid', age < 8 ? 'Calibrado' : 'Calibración antigua');
-  } else chip($('#sCal'), 'mid', 'Sin calibrar · decl. ' + nf(declHere(o), 1) + '°');
+    chip($('#sCal'), age < 8 ? 'ok' : 'mid', (age < 8 ? 'Calibrado' : 'Calibración antigua') + cor);
+  } else chip($('#sCal'), 'mid', S.curva ? 'Sin hito' + cor : 'Sin calibrar · decl. ' + nf(declHere(o), 1) + '°');
 }
 
 /* ---------- Fijar y calcular ---------- */
 async function fix(manual) {
-  if (!manual && vehicle() && !S.anchor && S.mode !== 'cal') {
+  if (!manual && vehicle() && !anchorOk() && S.mode !== 'cal') {
     const c = vehicleCourse();
     if (!c.err) return anchorCourse();
     toast('Detenido: elige un hito visible para anclar, o avanza recto y apunta al camino.', 3600);
@@ -355,27 +422,30 @@ async function fix(manual) {
   let c, spread = null;
   if (manual) c = manual.keep ? Object.assign({ az: Geo.norm360(manual.az), el: manual.el }, manual.keep) : { az: Geo.norm360(manual.az), el: manual.el, how: 'manual' };
   else {
-    const m = meanVec(1000);
+    const m = shot(1000);
     if (!m) return toast('Sin datos de orientación');
     c = correct(rawOf(m), o); spread = m.spread;
     if (!c) return toast('Primero ancla el rumbo (botón Anclar)');
     if (navigator.vibrate) navigator.vibrate(40);
   }
-  const res = { id: Date.now().toString(36), t: Date.now(), obs: { lat: o.lat, lon: o.lon, acc: o.acc }, az: c.az, el: c.el, how: c.how, dec: c.dec ?? null, calName: c.calName !== undefined ? c.calName : c.how === 'cal' ? S.cal.name : c.how === 'anchor' ? S.anchor.name : null, anchorAge: c.anchorAge !== undefined ? c.anchorAge : c.how === 'anchor' ? Date.now() - S.anchor.t : null, spread, clino: !!(manual && manual.keep), tiltB: !manual && S.tilt ? S.tilt.b : null };
+  const res = { id: Date.now().toString(36), t: Date.now(), obs: { lat: o.lat, lon: o.lon, acc: o.acc, fixed: !!o.fixed, age: Math.round(gpsAge(o)) }, az: c.az, el: c.el, how: c.how, dec: c.dec ?? null, calName: c.calName !== undefined ? c.calName : c.how === 'cal' ? S.cal.name : c.how === 'anchor' ? S.anchor.name : null, anchorAge: c.anchorAge !== undefined ? c.anchorAge : c.how === 'anchor' ? Date.now() - S.anchor.t : null, spread, clino: !!(manual && manual.keep), elTel: c.elTel ?? null, curva: c.curva !== undefined ? c.curva : !manual && S.curva && !vehicle() ? S.curva.amp : null, calRef: c.calRef !== undefined ? c.calRef : refKey(c.how), tiltB: !manual && S.tilt ? S.tilt.b : null };
   S.last = res;
   $('#resBody').innerHTML = '<p class="note"><span class="spin"></span> Trazando la línea de vista sobre el terreno…</p>';
   openSheet('sh-result');
   try { await compute(res); } catch (e) { res.err = e.message || String(e); }
   if (S.last !== res) return;
   renderResult(res);
-  if (res.hit) enrich(res).then(() => { if (S.last === res) renderSector(res); });
+  if (res.hit) enrich(res);
 }
+/* Identifica la calibración con que se midió, para no corregir sobre otra distinta. */
+const refKey = how => [how, how === 'cal' && S.cal ? S.cal.t : how === 'anchor' && S.anchor ? S.anchor.t : 0, S.tilt ? S.tilt.t : 0, S.curva ? S.curva.t : 0].join('|');
 async function compute(res) {
   const o = res.obs, g = await groundAt(o);
   if (!isFinite(g.h)) throw new Error('No pude obtener la cota de tu posición. Revisa la conexión o usa cota manual en Ajustes.');
   res.ground = g.h; res.gSrc = g.src;
   res.h0 = g.h + num('eye') + num('extra');
-  const sa = num('sigAz'), se = num('sigEl'), k = num('k'), maxD = Math.max(1, num('range')) * 1000;
+  const mala = res.how !== 'anchor' && res.how !== 'manual' && S.vuelta && Date.now() - S.vuelta.t < LIM.curvaMax * 1000 ? S.vuelta.mala : 0;
+  const sa = res.how === 'anchor' ? Math.hypot(num('sigAz'), LIM.giroDeriva * (res.anchorAge || 0) / 60000) : Math.max(num('sigAz'), mala), se = num('sigEl'), k = num('k'), maxD = Math.max(1, num('range')) * 1000;
   res.k = k; res.maxD = maxD; res.sigAz = sa; res.sigEl = se;
   const center = await castRay(o, res.h0, res.az, res.el, maxD, k);
   res.demSrc = center.src;
@@ -408,6 +478,56 @@ async function compute(res) {
     if (res.hit && res.far == null) res.farHz = Math.max(hzOf(rays[1]), res.hit.d);
   }
   if (!res.hit && partial) res.poly = null;
+  if (res.hit && o.acc > 0) {
+    if (res.poly) res.poly = res.poly.map(([la, lo]) => Geo.destination(la, lo, Geo.bearing(res.hit.lat, res.hit.lon, la, lo), o.acc).map(v => +v.toFixed(6)));
+    if (res.near != null) res.near = Math.max(0, res.near - o.acc);
+    if (res.far != null) res.far += o.acc;
+  }
+  if (res.hit) { res.cerca = nearCheck(center, res); res.agua = await waterAt(center, res); }
+  res.avisos = avisosDe(res);
+}
+/* Cruce pegado al observador. Es firme si sigue ahí con el terreno 5 m más abajo (una loma); si no, lo decide el error del modelo. */
+function nearCheck(r, res) {
+  if (res.hit.d >= LIM.cerca) return null;
+  const low = { pts: r.pts, H: r.H.map(h => h - LIM.errDem) };
+  const hit = res.hit.kind === 'horizonte' ? horizon(low, res.h0, res.k) : Geo.intersectProfile(low.pts, low.H, res.h0, res.el, res.k, 60);
+  const firme = !!hit && hit.d < LIM.cerca;
+  let out = false;
+  for (let i = 0; i < r.pts.length; i++) {
+    const d = r.pts[i].d;
+    if (d <= res.hit.d || !isFinite(r.H[i])) continue;
+    if (Geo.rayHeight(res.h0, res.el, d, res.k) > r.H[i]) out = true;
+    else if (out) { if (d >= LIM.cerca) return { firme, next: d }; out = false; }
+  }
+  return { firme, next: null };
+}
+/* Mar y lagos son planos en el modelo; de 4.000 puntos medidos, ninguno en tierra bajó de 0,3 m de rango en 120 m. */
+async function waterAt(r, res) {
+  const { lat, lon, d } = res.hit, pts = [];
+  for (let y = -1; y <= 1; y++) { const a = Geo.destination(lat, lon, 0, y * 60); for (let x = -1; x <= 1; x++) pts.push(Geo.destination(a[0], a[1], 90, x * 60)); }
+  const line = r.H.filter((h, i) => Math.abs(r.pts[i].d - d) <= 60), hs = (await DEM.heights(pts)).concat(line).filter(isFinite);
+  if (hs.length < 3) return null;
+  const lo = Math.min(...hs), hi = Math.max(...hs);
+  if (hi - lo > LIM.agua) return null;
+  const i = r.pts.findIndex((p, j) => p.d > d && r.H[j] > hi + 2);
+  return { mar: hi < 1, shore: i >= 0 ? { d: r.pts[i].d, lat: r.pts[i].p[0], lon: r.pts[i].p[1] } : null };
+}
+/* Motivos para no confiar en el punto: van en la hoja, en el reporte y en la bitácora. */
+function avisosDe(res) {
+  const a = [], o = res.obs, add = (corto, largo) => a.push({ corto, largo });
+  if (o.acc > LIM.gpsAcc) add('posición GPS con error de ±' + km(o.acc), 'Tu posición GPS tiene un error de ±' + km(o.acc) + ', y el punto se corre lo mismo. La zona ya lo incluye. Espera mejor señal y vuelve a fijar.');
+  if (res.sigAz > num('sigAz') && res.how !== 'anchor') add('brújula no confiable en la prueba de vuelta, rumbo ±' + nf(res.sigAz, 1) + '°', 'La última prueba de vuelta dio una brújula no confiable: ensanché la zona a ±' + nf(res.sigAz, 1) + '°. Repite la prueba lejos de metales o usa el modo vehículo con ancla.');
+  if (o.age > LIM.gpsEdad) add('posición GPS de hace ' + dur(o.age), 'La última posición GPS es de hace ' + dur(o.age) + '. Si te moviste desde entonces, el punto está mal.');
+  if (res.how === 'anchor' && res.anchorAge > LIM.anclaAviso * 1000) add('ancla de hace ' + dur(res.anchorAge / 1000) + ', rumbo ±' + nf(res.sigAz, 1) + '°', 'El ancla es de hace ' + dur(res.anchorAge / 1000) + ' y el giroscopio deriva: ensanché la zona a ±' + nf(res.sigAz, 1) + '°. Ancla de nuevo justo antes de medir.');
+  if (res.cerca) {
+    const n = res.cerca.next, hz = res.hit.kind === 'horizonte';
+    add((hz ? 'horizonte' : 'cruce') + ' a ' + km(res.hit.d) + ', casi encima del observador' + (n ? '; siguiente cruce a ' + km(n) : ''), (hz ? 'El horizonte quedó a ' : 'La visual choca con el terreno a ') + km(res.hit.d) + ', casi encima tuyo. ' + (res.cerca.firme ? 'Según el modelo, una loma te tapa la vista en ese rumbo.' : 'A esa distancia manda el error del modelo (unos ' + LIM.errDem + ' m).') + ' Si ves el humo más lejos, este punto no sirve.' + (n ? ' Si nada te tapa la vista, el siguiente cruce en ese rumbo está a ' + km(n) + '.' : '') + ' Mide desde un punto más despejado, revisa la altura del observador o cruza con otra visual.');
+  }
+  if (res.agua) {
+    const s = res.agua.shore, w = res.agua.mar ? 'el mar' : 'un lago', hz = res.hit.kind === 'horizonte';
+    add((hz ? 'el horizonte' : 'el punto') + ' cae en ' + w + (s ? '; primera orilla en ese rumbo a ' + km(s.d) + ' (' + dms(s.lat, s.lon) + ')' : ''), (hz ? 'El horizonte en ese rumbo está sobre ' + w + ', no en tierra.' : 'El punto cae en ' + w + ': el ángulo quedó bajo.') + (s ? ' La primera orilla detrás, en ese rumbo, está a ' + km(s.d) + ': ' + dms(s.lat, s.lon) + '.' : ' No hay otra orilla dentro del alcance en ese rumbo.') + ' Calibra el ángulo con un hito y vuelve a medir, o cruza con otra visual.');
+  }
+  return a;
 }
 /* Horizonte visible en un rumbo: el punto del terreno con mayor ángulo de elevación desde el observador. */
 function horizon(r, h0, k) {
@@ -427,16 +547,16 @@ function lastLand(r, from) {
   return last;
 }
 async function nominatim(lat, lon) {
-  const r = await fetch(`https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${lat}&lon=${lon}&zoom=14&addressdetails=1&accept-language=es`);
+  const r = await ft(`https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${lat}&lon=${lon}&zoom=14&addressdetails=1&accept-language=es`, 8000);
   if (!r.ok) throw new Error('nominatim');
   const j = await r.json(), a = j.address || {};
   return {
     loc: a.hamlet || a.village || a.isolated_dwelling || a.farm || a.locality || a.neighbourhood || a.suburb || a.quarter || '',
-    comuna: a.municipality || a.city || a.town || a.county || '', region: a.state || '', display: j.display_name || ''
+    comuna: a.municipality || a.city || a.town || '', region: a.state || '', display: j.display_name || ''
   };
 }
 async function overpass(q) {
-  const r = await fetch('https://overpass-api.de/api/interpreter', { method: 'POST', body: new URLSearchParams({ data: q }) });
+  const r = await ft('https://overpass-api.de/api/interpreter', 15000, { method: 'POST', body: new URLSearchParams({ data: q }) });
   if (!r.ok) throw new Error('overpass');
   return (await r.json()).elements || [];
 }
@@ -505,7 +625,7 @@ const rolName = r => /^ruta/i.test(r) ? r.replace(/^ruta/i, 'Ruta') : 'Ruta ' + 
 const VL = { idx: undefined, cells: new Map() };
 async function vialIndex() {
   if (VL.idx !== undefined) return VL.idx;
-  try { const r = await fetch('data/vial/index.json', { cache: 'no-cache' }); VL.idx = r.ok ? await r.json() : null; } catch (e) { VL.idx = null; }
+  try { VL.idx = await getJson('data/vial/index.json', 8000); } catch (e) { return null; }
   if (VL.idx) VL.idx.set = new Set(VL.idx.cells);
   return VL.idx;
 }
@@ -517,7 +637,7 @@ function vialKeys(idx, lat, lon, radius) {
   return out;
 }
 async function vialCell(idx, k) {
-  if (!VL.cells.has(k)) VL.cells.set(k, fetch('data/vial/c/' + k + '.json?v=' + idx.v).then(r => r.ok ? r.json() : null).then(j => {
+  if (!VL.cells.has(k)) VL.cells.set(k, ft('data/vial/c/' + k + '.json?v=' + idx.v, 10000).then(r => r.ok ? r.json() : null).then(j => {
     if (!j) { VL.cells.delete(k); return []; }
     return j.l.map(l => { const rd = j.r[l[0]], p = []; for (let i = 1; i < l.length; i += 3) p.push([l[i] / 1e5, l[i + 1] / 1e5, l[i + 2]]); return { attributes: { ROL: rd[0], NOMBRE_CAMINO: rd[1], CALZADA: rd[2] }, geometry: { paths: [p] } }; });
   }).catch(() => { VL.cells.delete(k); throw new Error('celda'); }));
@@ -534,8 +654,8 @@ async function vialidad(lat, lon) {
     } catch (e) { /* sin la celda: se consulta en línea */ }
   }
   const q = { geometry: lon + ',' + lat, geometryType: 'esriGeometryPoint', inSR: 4326, distance: 2500, units: 'esriSRUnit_Meter', outFields: 'ROL,NOMBRE_CAMINO,CALZADA,KM_I,KM_F', returnM: true, outSR: 4326, geometryPrecision: 6, maxAllowableOffset: 0.00005, f: 'json' };
-  let j = await (await fetch(VIAL_URL + '?' + new URLSearchParams(q))).json();
-  if (j.error) { delete q.maxAllowableOffset; j = await (await fetch(VIAL_URL + '?' + new URLSearchParams(q))).json(); }
+  let j = await (await ft(VIAL_URL + '?' + new URLSearchParams(q), 10000)).json();
+  if (j.error) { delete q.maxAllowableOffset; j = await (await ft(VIAL_URL + '?' + new URLSearchParams(q), 10000)).json(); }
   if (j.error || !j.features) throw new Error('vialidad');
   return vialMatch(lat, lon, j.features);
 }
@@ -584,28 +704,63 @@ async function osmRefs(lat, lon) {
   try { road = roadInfo(lat, lon, els.filter(e => e.type === 'way'), els.filter(e => e.type === 'node' && e.tags && e.tags.highway === 'milestone')); } catch (e) { road = null; }
   return near || road ? { near, major: major && major !== near ? major : null, road } : null;
 }
+/* Referencias sin señal: lugares, relieve, agua, límites y caminos en paquetes de una sola descarga. */
+const RF = { p: null, ok: false };
+function refLoad() {
+  if (!RF.p) RF.p = (async () => {
+    const [i, vi] = await Promise.all([getJson('data/ref/index.json', 8000), getJson('data/vial/index.json', 8000)]);
+    const g = n => getJson('data/ref/' + n + '.json?v=' + i.v, 90000);
+    const [ref, admin, agua, areas, vial] = await Promise.all([g('pack'), g('admin'), g('agua'), g('areas'), getJson('data/vial/pack.json?v=' + vi.v, 90000)]);
+    RF.ok = i.date.slice(0, 10);
+    return { idx: i, ref, admin, agua, areas, vial };
+  })().catch(e => { RF.p = null; throw e; });
+  return RF.p;
+}
+const refCubre = (idx, lat, lon) => (idx.cover[Math.floor(lat * 10)] || []).some(([a, b]) => Math.floor(lon * 10) >= a && Math.floor(lon * 10) <= b);
+async function refLocal(res) {
+  const { lat, lon } = res.hit, hz = res.hit.kind === 'horizonte', D = await refLoad();
+  if (!refCubre(D.idx, lat, lon)) return null;
+  await Promise.race([Promise.all(demTilesAround(lat, lon, 6000).map(([x, y]) => DEM.load(x, y))), espera(4000)]);
+  const de = (o, r) => { const c = {}; for (const k of Refer.claves(lat, lon, r)) if (o[k]) c[k] = o[k]; return c; };
+  const r = Refer.refer({ lat, lon, poly: hz ? [] : res.poly || [] },
+    { admin: D.admin, agua: D.agua, areas: D.areas, ref: de(D.ref, 22000), grafo: Refer.grafo(de(D.vial, 25000)), dem: (a, b) => DEM.at(a, b) }, { horizonte: hz });
+  return r.radio ? { radio: r.radio, corto: r.principal ? r.principal.corto : '', ficha: r.ficha } : null;
+}
 async function enrich(res) {
-  const [a, b, v] = await Promise.allSettled([nominatim(res.hit.lat, res.hit.lon), osmRefs(res.hit.lat, res.hit.lon), vialidad(res.hit.lat, res.hit.lon)]);
-  if (a.status === 'fulfilled') res.sector = a.value;
-  if (b.status === 'fulfilled' && b.value) res.ref = b.value;
-  res.road = (v.status === 'fulfilled' && v.value) ? v.value : (res.ref && res.ref.road) || null;
+  const { lat, lon } = res.hit;
+  const upd = () => {
+    if (S.last === res) renderSector(res);
+    const e = S.log.find(x => x.id === res.id);
+    if (e) { e.rf = res.rf; e.sector = res.sector; e.ref = res.ref; e.road = res.road; saveLog(); }
+  };
+  try { res.rf = await refLocal(res); } catch (e) { res.rf = null; }
+  if (res.rf) return upd();
+  let via = null;
+  const camino = () => { res.road = via || (res.ref && res.ref.road) || null; upd(); };
+  const [a, b] = await Promise.allSettled([
+    nominatim(lat, lon).then(x => { res.sector = x; upd(); }),
+    osmRefs(lat, lon).then(x => { if (x) res.ref = x; camino(); }),
+    vialidad(lat, lon).then(x => { via = x; camino(); })
+  ]);
   res.secErr = a.status !== 'fulfilled' && b.status !== 'fulfilled' && !res.road;
-  const e = S.log.find(x => x.id === res.id);
-  if (e) { e.sector = res.sector; e.ref = res.ref; e.road = res.road; saveLog(); }
+  res.sector = res.sector || {};
+  upd();
 }
 const placeLbl = r => r.name + ' (' + (PLACE[r.place] || r.place) + ')';
 const refLine = r => km(r.d) + ' al ' + r.dir + ' de ' + placeLbl(r);
 const roadKm = r => r.name + (r.km != null ? ', km ' + nf(r.km, 1) : r.kmNear != null ? ', cerca del km ' + nf(r.kmNear, 0) : '');
-const roadPos = r => (r.side ? km(r.d) + ' al ' + r.side + ' de la ruta' : 'Sobre la ruta') + ', del lado de la ' + (r.doble ? 'calzada' : 'pista') + ' que va ' + (r.toward ? 'hacia ' + r.toward + ' (' + r.dirCard + ')' : r.dirCard ? 'hacia el ' + r.dirCard : 'en sentido ' + (r.sentido || '—'));
+const roadPos = r => (r.side ? km(r.d) + ' al ' + r.side + ' de la ruta' : 'Sobre la ruta') + (r.d > 300 ? '' : ', del lado de la ' + (r.doble ? 'calzada' : 'pista') + ' que va ' + (r.toward ? 'hacia ' + r.toward + ' (' + r.dirCard + ')' : r.dirCard ? 'hacia el ' + r.dirCard : 'en sentido ' + (r.sentido || '—')));
 const roadLine = r => roadKm(r) + '. ' + roadPos(r);
 const dms = (lat, lon) => Geo.toDMS(lat, 'N', 'S') + ' ' + Geo.toDMS(lon, 'E', 'W');
 const sectorName = s => s ? [s.loc, s.comuna && s.comuna !== s.loc ? 'comuna de ' + s.comuna : (s.comuna && !s.loc ? 'comuna de ' + s.comuna : '')].filter(Boolean).join(', ') : '';
 function renderSector(res) {
   const box = $('#secBox'); if (!box) return;
   if (res.secErr) { box.innerHTML = '<span class="sub">Sin conexión para buscar el sector. Las coordenadas siguen siendo válidas.</span>'; return; }
+  const filas = r => '<dl class="refs">' + r.map(([k, v]) => '<dt>' + esc(k) + '</dt><dd>' + esc(v) + '</dd>').join('') + '</dl>';
+  if (res.rf) { box.innerHTML = '<p class="radio">' + esc(res.rf.radio) + '</p><details><summary>Ver referencias y acceso</summary>' + filas(res.rf.ficha) + '<div class="sub" style="margin-top:8px">Datos: © OpenStreetMap (ODbL), INE, Vialidad MOP e IDE Chile.</div></details>'; return; }
   const s = res.sector || {}, rows = [];
   const sec = sectorName(s);
-  rows.push(['Sector', (sec || 'Sin nombre') + (s.region ? '. ' + s.region : '')]);
+  if (res.sector) rows.push(['Sector', (sec || 'Sin nombre') + (s.region ? '. ' + s.region : '')]);
   if (res.ref && res.ref.near) rows.push(['Desde ' + res.ref.near.name, km(res.ref.near.d) + ' al ' + res.ref.near.dir + ' (' + (PLACE[res.ref.near.place] || res.ref.near.place) + ')']);
   if (res.ref && res.ref.major) rows.push(['Desde ' + res.ref.major.name, km(res.ref.major.d) + ' al ' + res.ref.major.dir + ' (' + (PLACE[res.ref.major.place] || res.ref.major.place) + ')']);
   if (res.road) {
@@ -613,10 +768,10 @@ function renderSector(res) {
     rows.push(['Posición', roadPos(res.road)]);
     if (res.road.desc) rows.push(['Tramo', res.road.desc]);
   }
-  box.innerHTML = '<dl class="refs">' + rows.map(([k, v]) => '<dt>' + esc(k) + '</dt><dd>' + esc(v) + '</dd>').join('') + '</dl>' +
+  box.innerHTML = filas(rows) +
     (res.road ? '<div class="sub" style="margin-top:6px">Ruta y km: ' + esc(res.road.src || 'OpenStreetMap') + '. Distancias medidas desde el punto estimado.</div>' : '');
 }
-function howText(res) { return howBase(res) + (res.clino ? '; ángulo vertical leído con clinómetro' : res.tiltB ? '; inclinación corregida ' + sg(-res.tiltB, 2) + '°' : ''); }
+function howText(res) { return howBase(res) + (res.curva ? '; desvío de brújula corregido (hasta ±' + nf(res.curva, 1) + '°)' : '') + (res.clino ? '; ángulo vertical leído con clinómetro' : res.tiltB ? '; inclinación corregida ' + sg(-res.tiltB, 2) + '°' : ''); }
 function howBase(res) {
   if (res.how === 'cal') return 'calibrado con ' + res.calName;
   if (res.how === 'anchor') return 'giroscopio anclado con ' + res.calName + ' (' + Math.round((res.anchorAge || 0) / 1000) + ' s antes)';
@@ -624,8 +779,8 @@ function howBase(res) {
   return 'sin calibrar, declinación ' + sg(res.dec ?? 0, 1) + '°';
 }
 function report(res) {
-  const out = ['AVISTAMIENTO ' + fmtT(res.t)];
-  out.push('Observador: ' + dms(res.obs.lat, res.obs.lon) + ' (' + ll(res.obs.lat, res.obs.lon) + ') · UTM ' + utmStr(res.obs.lat, res.obs.lon) + (res.ground != null ? ' · cota ' + Math.round(res.ground) + ' m' : ''));
+  const out = ['AVISTAMIENTO ' + fmtT(res.t)].concat((res.avisos || []).map(x => 'OJO: ' + x.corto));
+  out.push('Observador: ' + dms(res.obs.lat, res.obs.lon) + ' (' + ll(res.obs.lat, res.obs.lon) + ') · UTM ' + utmStr(res.obs.lat, res.obs.lon) + (res.ground != null ? ' · cota ' + Math.round(res.ground) + ' m' : '') + (res.obs.fixed ? ' · posición fija' : res.obs.acc > 0 ? ' · GPS ±' + km(res.obs.acc) : ''));
   out.push('Rumbo ' + nf(res.az, 1) + '° (' + Geo.cardinal(res.az) + ') · Ángulo ' + sg(res.el, 1) + '°');
   if (res.hit) {
     out.push((res.hit.kind === 'horizonte' ? 'Punto de referencia (horizonte; el foco puede estar detrás): ' : 'Punto estimado: ') + dms(res.hit.lat, res.hit.lon));
@@ -633,6 +788,7 @@ function report(res) {
     out.push('UTM ' + utmStr(res.hit.lat, res.hit.lon) + ' · cota ' + Math.round(res.hit.h) + ' m');
     if (res.hit.kind === 'horizonte') out.push('Distancia al horizonte ' + km(res.hit.d) + (res.behind ? '; zona posible hasta ' + km(res.behind) : ''));
     else out.push('Distancia ' + km(res.hit.d) + (res.near != null ? ' (entre ' + km(res.near) + ' y ' + (res.far != null ? km(res.far) : km(res.farHz || res.maxD)) + ')' : ''));
+    if (res.rf) { out.push('Referencia: ' + res.rf.radio); for (const [k, v] of res.rf.ficha) if (!/^(Sector|Referencia)$/.test(k)) out.push(k + ': ' + v); }
     const sc = res.sector; if (sc && (sc.loc || sc.comuna)) out.push('Sector: ' + sectorName(sc) + (sc.region ? ', ' + sc.region : ''));
     if (res.ref) {
       if (res.ref.near) out.push('Ref.: a ' + refLine(res.ref.near));
@@ -654,14 +810,15 @@ async function shareText(t) {
 }
 function saveEntry(res) {
   if (S.log.some(x => x.id === res.id)) return toast('Ya está en la bitácora');
-  const e = { id: res.id, t: res.t, obs: res.obs, az: res.az, el: res.el, how: res.how, dec: res.dec, calName: res.calName, ground: res.ground, h0: res.h0, hit: res.hit || null, near: res.near ?? null, far: res.far ?? null, farHz: res.farHz ?? null, behind: res.behind ?? null, above: res.above ?? null, maxD: res.maxD, poly: res.poly || null, sector: res.sector || null, ref: res.ref || null, road: res.road || null };
-  S.log.unshift(e); saveLog(); toast('Guardado en la bitácora');
+  const e = { id: res.id, t: res.t, obs: res.obs, az: res.az, el: res.el, how: res.how, dec: res.dec, calName: res.calName, anchorAge: res.anchorAge, curva: res.curva, avisos: res.avisos || [], ground: res.ground, h0: res.h0, hit: res.hit || null, near: res.near ?? null, far: res.far ?? null, farHz: res.farHz ?? null, behind: res.behind ?? null, above: res.above ?? null, maxD: res.maxD, poly: res.poly || null, rf: res.rf || null, sector: res.sector || null, ref: res.ref || null, road: res.road || null };
+  S.log.unshift(e);
+  toast(saveLog() ? 'Guardado en la bitácora' : 'No se pudo guardar en el teléfono: copia o comparte el reporte ahora.', 4200);
 }
 
 /* ---------- Mapas ---------- */
 const BASE = {
-  topo: () => L.tileLayer('https://{s}.tile.opentopomap.org/{z}/{x}/{y}.png', { maxZoom: 17, subdomains: 'abc', attribution: '© OpenStreetMap · © OpenTopoMap (CC-BY-SA)' }),
-  sat: () => L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', { maxZoom: 18, attribution: 'Esri, Maxar, Earthstar Geographics' })
+  topo: () => L.tileLayer('https://{s}.tile.opentopomap.org/{z}/{x}/{y}.png', { maxZoom: 17, crossOrigin: true, subdomains: 'abc', attribution: '© OpenStreetMap · © OpenTopoMap (CC-BY-SA)' }),
+  sat: () => L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', { maxZoom: 18, crossOrigin: true, attribution: 'Esri, Maxar, Earthstar Geographics' })
 };
 const maps = {};
 function makeMap(id) {
@@ -738,6 +895,7 @@ function renderResult(res) {
   if (res.err) h += '<div class="warnbox">' + esc(res.err) + '</div>';
   else if (!res.hit && !(res.cover != null && res.cover < (res.maxD || 0) - 1)) h += '<div class="warnbox">La línea de vista no toca el terreno dentro de ' + esc(km(res.maxD || num('range') * 1000)) + '. Puede que apuntaras sobre el horizonte o a la columna en vez de su base. Igual puedes guardar el rumbo para cruzarlo con otra visual.</div>';
   const isHz = res.hit && res.hit.kind === 'horizonte';
+  if (!res.err) for (const x of res.avisos || []) h += '<div class="warnbox">' + esc(x.largo) + '</div>';
   if (!res.err && res.cover != null && res.cover < (res.maxD || 0) - 1 && !res.hit) h += '<div class="warnbox">Sin señal: el terreno guardado en ese rumbo llega solo hasta ' + esc(km(res.cover)) + ' y la línea de vista no toca el suelo antes. Guarda el rumbo para cruzarlo, o mide de nuevo cuando haya señal. Con señal, la app guarda sola el terreno de tu zona.</div>';
   else if (!res.err && res.cover != null && res.cover < (res.maxD || 0) - 1) h += '<p class="note">Calculado sin señal con el terreno guardado (hasta ' + esc(km(res.cover)) + ' en ese rumbo).</p>';
   if (isHz) h += '<div class="warnbox">La mira quedó ' + esc(nf(Math.max(0, res.above), 1)) + '° por encima del terreno, así que no se puede fijar la base. Como referencia uso el <b>horizonte en ese rumbo</b>: la línea de cumbres a ' + esc(km(res.hit.d)) + '. El foco estaría ahí o detrás' + (res.behind ? ', hasta ' + esc(km(res.behind)) + ' (último terreno en ese rumbo)' : '') + '. Para precisarlo, apunta a la base del humo o cruza con otra visual.</div>';
@@ -775,7 +933,7 @@ function renderResult(res) {
   if ($('#clGo')) $('#clGo').onclick = () => {
     const v = parseNum($('#clEl').value);
     if (!isFinite(v) || Math.abs(v) > 89) return toast('Escribe el ángulo del clinómetro en grados, por ejemplo −1,8');
-    fix({ az: res.az, el: v, keep: { how: res.how, dec: res.dec, calName: res.calName, anchorAge: res.anchorAge } });
+    fix({ az: res.az, el: v, keep: { how: res.how, dec: res.dec, calName: res.calName, anchorAge: res.anchorAge, elTel: res.elTel ?? res.el, curva: res.curva, calRef: res.calRef } });
   };
   if ($('#rCmp')) $('#rCmp').onclick = () => {
     const m = maps.resMap; if (!m) return;
@@ -784,7 +942,7 @@ function renderResult(res) {
     m.once('click', e => { $('#rCmp').textContent = 'Comparar con otro punto'; compareTruth(res, e.latlng.lat, e.latlng.lng); });
   };
   $('#baseT').onclick = e => { S.set.base = S.set.base === 'topo' ? 'sat' : 'topo'; saveSet(); maps.resMap && maps.resMap.setBase(S.set.base); e.target.textContent = S.set.base === 'topo' ? 'Ver satélite' : 'Ver topográfico'; };
-  if (res.hit && (res.sector || res.ref || res.road || res.secErr)) renderSector(res);
+  if (res.hit && (res.rf || res.sector || res.ref || res.road || res.secErr)) renderSector(res);
   setTimeout(() => { drawResultMap(res); const cv = $('#prof'); if (cv) { drawProfile(cv, res); new ResizeObserver(() => drawProfile(cv, res)).observe(cv); } }, 280);
 }
 
@@ -803,6 +961,7 @@ async function compareTruth(res, lat, lon) {
   let hT = NaN; try { hT = (await elevAt(lat, lon)).h; } catch (e) { }
   const expEl = isFinite(hT) ? Geo.expectedElevation(res.h0, hT, dT, res.k ?? num('k')) : null;
   const eAz = signed(res.az - azT), eEl = expEl != null ? res.el - expEl : null;
+  const elTel = res.elTel ?? res.el, eTel = expEl != null ? elTel - expEl : null;
   const rows = [];
   if (res.hit) {
     const e = Geo.distance(res.hit.lat, res.hit.lon, lat, lon), along = res.hit.d - dT, lat2 = dT * Math.sin(eAz * Geo.D2R);
@@ -812,20 +971,24 @@ async function compareTruth(res, lat, lon) {
   }
   rows.push(['Rumbo', 'medido ' + nf(res.az, 1) + '°, real ' + nf(azT, 1) + '°: error ' + sg(eAz, 1) + '°']);
   if (eEl != null) rows.push(['Ángulo', 'medido ' + sg(res.el, 1) + '°, esperado ' + sg(expEl, 1) + '°: error ' + sg(eEl, 1) + '°']);
+  if (res.clino && eTel != null) rows.push(['Teléfono', 'ángulo ' + sg(elTel, 1) + '°: error ' + sg(eTel, 1) + '° (es el que se calibra)']);
   rows.push(['Distancia real', km(dT) + (isFinite(hT) ? ', cota ' + Math.round(hT) + ' m' : '')]);
   box.innerHTML = '<div class="sector" style="border-color:var(--vest)"><dl class="refs">' + rows.map(([k, v]) => '<dt>' + esc(k) + '</dt><dd>' + esc(v) + '</dd>').join('') + '</dl>' +
     (res.how === 'manual' ? '' : '<button class="btn lime sm" id="cmpCal" style="margin-top:12px;width:100%">Calibrar con este punto</button><p class="note" style="margin-bottom:0">Corrige el rumbo' + (S.set.calEl && eEl != null ? ' y el ángulo' : '') + ' para las próximas mediciones. Úsalo solo si estás seguro del punto real.</p>') + '</div>';
-  if ($('#cmpCal')) $('#cmpCal').onclick = () => applyTruthCal(res, eAz, S.set.calEl ? eEl : null, dT);
+  if ($('#cmpCal')) $('#cmpCal').onclick = () => applyTruthCal(res, eAz, eTel, dT);
 }
-function applyTruthCal(res, eAz, eEl, dist) {
-  const dEl = eEl != null ? eEl : 0;
+function applyTruthCal(res, eAz, eTel, dist) {
+  const dEl = S.set.calEl && eTel != null ? eTel : 0;
+  if (res.how === 'anchor' && (!S.anchor || !vehicle())) return toast('El ancla ya no está activa; vuelve a anclar y medir.');
+  if (res.calRef !== refKey(res.how)) return toast('La calibración cambió después de esta visual. Mide de nuevo y compara.', 4200);
+  const dec = res.dec ?? declHere(res.obs);
+  const base = res.how === 'cal' ? S.cal : res.how === 'anchor' ? S.anchor : { dAz: dec, dEl: 0 };
+  const no = tooNear(res.obs, dist) || badCal(res.how === 'anchor' ? null : base.dAz - eAz - dec, eTel != null ? (base.dEl || 0) - eTel : null);
+  if (no) return toast(no, 6500);
   if (res.how === 'anchor') {
-    if (!S.anchor || !vehicle()) return toast('El ancla ya no está activa; vuelve a anclar y medir.');
-    S.anchor.dAz -= eAz; S.anchor.dEl = (S.anchor.dEl || 0) - dEl; S.anchor.t = Date.now(); S.anchor.name = 'punto conocido';
+    S.anchor.dAz -= eAz; S.anchor.dEl = (S.anchor.dEl || 0) - dEl; S.anchor.t = res.t; S.anchor.name = 'punto conocido';
   } else {
-    const dec = res.dec ?? declHere(res.obs);
-    const base = (res.how === 'cal' && S.cal) ? S.cal : { dAz: dec, dEl: 0 };
-    S.cal = { dAz: base.dAz - eAz, dEl: (base.dEl || 0) - dEl, name: 'punto conocido', t: Date.now(), dec, dist, src: activeSrc() };
+    S.cal = { dAz: base.dAz - eAz, dEl: (base.dEl || 0) - dEl, name: 'punto conocido', az: Geo.norm360(res.az - eAz), t: Date.now(), dec, dist, src: activeSrc() };
     store.set('visor.cal', S.cal);
   }
   if (navigator.vibrate) navigator.vibrate([30, 60, 30]);
@@ -834,6 +997,16 @@ function applyTruthCal(res, eAz, eEl, dist) {
 }
 
 /* ---------- Calibración ---------- */
+/* Un hito sirve si el error del GPS visto desde él es chico, y si lo medido se parece a lo esperado. */
+function tooNear(o, d) {
+  const acc = Math.max(o.acc || 0, 5), ang = Math.atan2(acc, d) * Geo.R2D;
+  return ang <= LIM.hito ? '' : 'Ese punto está muy cerca: a ' + km(d) + ', el error del GPS (±' + km(acc) + ') equivale a ±' + nf(ang, 0) + '° de rumbo. Usa uno a más de ' + km(Math.ceil(acc / Math.tan(LIM.hito * Geo.D2R) / 100) * 100) + '.';
+}
+function badCal(sesgo, dEl) {
+  if (sesgo != null && Math.abs(signed(sesgo)) > LIM.sesgo) return 'No calibré: la brújula difiere ' + nf(Math.abs(signed(sesgo)), 0) + '° del hito. Revisa que sea ese hito; si lo es, aléjate de metales y haz el 8.';
+  if (dEl != null && Math.abs(dEl) > LIM.incl) return 'No calibré: el ángulo difiere ' + nf(Math.abs(dEl), 1) + '° de lo esperado. Revisa que sea ese hito, su cota y que la mira esté en la cumbre.';
+  return '';
+}
 let lmCache = null;
 function setRumboMode(m) {
   S.set.rumbo = m; saveSet(); exitCal();
@@ -909,6 +1082,8 @@ function renderLandmarks(items, o) {
 }
 async function setTarget(t) {
   const o = observer(); if (!o) return toast('Esperando posición GPS…');
+  const cerca = tooNear(o, Geo.distance(o.lat, o.lon, t.lat, t.lon));
+  if (cerca) return toast(cerca, 6500);
   S.target = { name: t.name, lat: t.lat, lon: t.lon, ele: t.ele, expEl: null };
   S.mode = 'cal';
   $('#bFix').textContent = vehicle() ? 'Anclar' : 'Calibrar'; $('#bFix').classList.add('cal'); $('#reticle').classList.add('cal');
@@ -932,11 +1107,13 @@ function exitCal() {
   $('#guide').classList.add('hidden'); $('#bCancel').classList.add('hidden');
 }
 function calibrate(o) {
-  const m = meanVec(1200), t = S.target;
+  const m = shot(1200), t = S.target;
   if (!m || !t) return toast('Sin datos de orientación');
   if (m.spread > 1) return toast('El teléfono se mueve mucho. Apóyalo y vuelve a intentar.');
   const raw = rawOf(m), trueAz = Geo.bearing(o.lat, o.lon, t.lat, t.lon);
   const dAz = signed(trueAz - raw.az), dEl = S.set.calEl && t.expEl != null ? t.expEl - raw.el : 0;
+  const no = tooNear(o, Geo.distance(o.lat, o.lon, t.lat, t.lon)) || badCal(vehicle() ? null : dAz - declHere(o), t.expEl != null ? t.expEl - raw.el : null);
+  if (no) return toast(no, 6500);
   if (vehicle()) {
     S.anchor = { dAz, dEl, name: t.name, t: Date.now() };
     if (navigator.vibrate) navigator.vibrate([30, 60, 30]);
@@ -944,7 +1121,7 @@ function calibrate(o) {
     return toast('Rumbo anclado con ' + t.name + '. Ahora apunta al humo y fija.', 3600);
   }
   const dec = declHere(o);
-  S.cal = { dAz, dEl, name: t.name, t: Date.now(), dec, dist: Geo.distance(o.lat, o.lon, t.lat, t.lon), src: activeSrc() };
+  S.cal = { dAz, dEl, name: t.name, az: trueAz, t: Date.now(), dec, dist: Geo.distance(o.lat, o.lon, t.lat, t.lon), src: activeSrc() };
   store.set('visor.cal', S.cal);
   if (navigator.vibrate) navigator.vibrate([30, 60, 30]);
   exitCal();
@@ -968,7 +1145,7 @@ function renderLog() {
   if (!S.log.length) { box.innerHTML = '<div class="empty">Aún no hay visuales guardadas. Fija un punto y toca Guardar.</div>'; updCross(); return; }
   box.innerHTML = S.log.map(e => {
     if (e.type === 'cross') return '<div class="item"><span style="width:24px;text-align:center">✕</span><div class="t"><b>Cruce de rumbos</b><span>' + esc(fmtT(e.t)) + ' · ' + esc(ll(e.point.lat, e.point.lon)) + ' · ' + esc(nf(e.angle, 0)) + '°</span></div></div>';
-    const s = e.sector && (e.sector.loc || e.sector.comuna) ? [e.sector.loc, e.sector.comuna].filter(Boolean).join(', ') : (e.hit ? ll(e.hit.lat, e.hit.lon) : 'Solo rumbo');
+    const s = e.rf ? e.rf.corto[0].toUpperCase() + e.rf.corto.slice(1) : e.sector && (e.sector.loc || e.sector.comuna) ? [e.sector.loc, e.sector.comuna].filter(Boolean).join(', ') : (e.hit ? ll(e.hit.lat, e.hit.lon) : 'Solo rumbo');
     return '<label class="item' + (sel.has(e.id) ? ' sel' : '') + '"><input type="checkbox" data-id="' + esc(e.id) + '"' + (sel.has(e.id) ? ' checked' : '') + '><div class="t"><b>' + esc(s) + '</b><span>' + esc(fmtT(e.t)) + ' · desde ' + esc(ll(e.obs.lat, e.obs.lon)) + '</span></div><div class="n">' + esc(nf(e.az, 1)) + '°<br><span class="sub">' + (e.hit ? esc(km(e.hit.d)) : '—') + '</span></div></label>';
   }).join('');
   box.querySelectorAll('input[type=checkbox]').forEach(c => c.addEventListener('change', () => { c.checked ? sel.add(c.dataset.id) : sel.delete(c.dataset.id); c.closest('.item').classList.toggle('sel', c.checked); updCross(); }));
@@ -1046,7 +1223,7 @@ function csv() {
   const rows = [['fecha', 'obs_lat', 'obs_lon', 'rumbo', 'angulo', 'est_lat', 'est_lon', 'dist_m', 'cota_m', 'sector']];
   for (const e of S.log) {
     if (e.type === 'cross') { rows.push([new Date(e.t).toISOString(), '', '', '', '', e.point.lat.toFixed(6), e.point.lon.toFixed(6), '', '', 'cruce ' + Math.round(e.angle) + '°']); continue; }
-    rows.push([new Date(e.t).toISOString(), e.obs.lat.toFixed(6), e.obs.lon.toFixed(6), e.az.toFixed(1), e.el.toFixed(2), e.hit ? e.hit.lat.toFixed(6) : '', e.hit ? e.hit.lon.toFixed(6) : '', e.hit ? Math.round(e.hit.d) : '', e.hit ? Math.round(e.hit.h) : '', e.sector ? [e.sector.loc, e.sector.comuna].filter(Boolean).join(' / ') : '']);
+    rows.push([new Date(e.t).toISOString(), e.obs.lat.toFixed(6), e.obs.lon.toFixed(6), e.az.toFixed(1), e.el.toFixed(2), e.hit ? e.hit.lat.toFixed(6) : '', e.hit ? e.hit.lon.toFixed(6) : '', e.hit ? Math.round(e.hit.d) : '', e.hit ? Math.round(e.hit.h) : '', e.rf ? e.rf.radio : e.sector ? [e.sector.loc, e.sector.comuna].filter(Boolean).join(' / ') : '']);
   }
   return rows.map(r => r.map(v => /[;,"\n]/.test(String(v)) ? '"' + String(v).replace(/"/g, '""') + '"' : v).join(',')).join('\n');
 }
@@ -1078,6 +1255,7 @@ function renderDiag() {
     'Declinación WMM2025: ' + sg(declHere(o), 2) + '°',
     'Terreno: ' + S.demSrc,
     'Terreno guardado automáticamente: ' + (!S.set.autoDl ? 'desactivado' : preAt ? 'radio ' + Math.round(preAt.r / 1000) + ' km alrededor de ' + ll(preAt.lat, preAt.lon) + ' (' + fmtT(preAt.t) + ')' : 'pendiente (necesita señal y GPS)'),
+    'Referencias sin señal: ' + (RF.ok ? 'listas (' + RF.ok + ')' : 'pendientes, ábrela una vez con señal'),
     'Red vial descargada: ' + (VL.idx ? VL.idx.regions.map(g => g.name).join(', ') + ' (' + VL.idx.cells.length + ' celdas, ' + VL.idx.date.slice(0, 10) + ')' : 'no disponible, se consulta en línea'),
     'Modo app: ' + (matchMedia('(display-mode: standalone)').matches ? 'instalada' : 'navegador') + (navigator.serviceWorker && navigator.serviceWorker.controller ? ' · disponible sin señal' : '')
   ];
@@ -1100,7 +1278,7 @@ $('#mGo').addEventListener('click', () => {
   if (!isFinite(az) || !isFinite(el)) return toast('Ingresa rumbo y ángulo');
   fix({ az, el });
 });
-$('#calClear').addEventListener('click', () => { S.cal = null; store.set('visor.cal', null); renderCalInfo(); toast('Calibración borrada'); });
+$('#calClear').addEventListener('click', () => { setCurva(null); S.vuelta = null; S.cal = null; store.set('visor.cal', null); renderCalInfo(); toast('Calibración borrada'); });
 $('#dlDem').addEventListener('click', async () => {
   const o = observer(); if (!o) return toast('Esperando posición GPS…');
   const r = Math.min(60, Math.max(5, parseNum($('#sRad').value) || 25)) * 1000;
@@ -1137,7 +1315,8 @@ function ochoStart() {
     if (p >= 1 && tp >= 1) {
       clearInterval(iv); OCHO.on = false; $('#ochoGo').disabled = false; $('#ochoGo').textContent = 'Repetir el 8';
       if (navigator.vibrate) navigator.vibrate([30, 60, 30]);
-      $('#ochoMsg').textContent = 'Listo. Ahora toca Probar la brújula para ver si quedó bien.';
+      setCurva(null); S.vuelta = null;
+      $('#ochoMsg').textContent = 'Listo. Ahora toca Probar y corregir: una vuelta de ida y otra de regreso.';
       if (S.cal) $('#ochoRes').innerHTML = '<div class="warnbox">Tienes una calibración con hito anterior al 8. Como la brújula pudo cambiar, conviene repetirla. <button class="btn sm" id="ochoClr" style="margin-top:8px">Borrar la calibración anterior</button></div>';
       if ($('#ochoClr')) $('#ochoClr').onclick = () => { S.cal = null; store.set('visor.cal', null); $('#ochoRes').innerHTML = ''; toast('Calibración anterior borrada'); updStatus(); };
     } else if (Date.now() - OCHO.t0 > 45000) {
@@ -1150,36 +1329,50 @@ function ochoTest() {
   const absK = fresh('q') ? 'q' : fresh('e') ? 'e' : null;
   if (!absK) return toast('Tu navegador no está entregando brújula');
   if (!fresh('g')) return toast('Falta el giroscopio para hacer la prueba');
-  const T = OCHO.test = { diffs: [], bins: new Set(), t0: Date.now(), ref: null };
+  const T = OCHO.test = { pares: [], u: 0, lejos: 0, g: null, t0: Date.now(), vuelve: false };
   $('#ochoTest').disabled = true;
-  $('#ochoMsg').textContent = 'Sostén el teléfono apuntando al horizonte y da una vuelta completa sobre ti mismo, despacio (unos 20 segundos).';
+  $('#ochoMsg').textContent = 'Sostén el teléfono vertical, apuntando al horizonte, y da una vuelta completa sobre ti mismo, despacio (unos 15 segundos).';
   $('#ochoBar').style.width = '0%'; $('#ochoRes').innerHTML = '';
   const iv = setInterval(() => {
     const a = meanVec(150, absK), g = meanVec(150, 'g');
     if (a && g) {
       const A = Geo.vecToAngles(a.v), G = Geo.vecToAngles(g.v);
       if (Math.abs(A.el) < 35) {
-        const d = signed(A.az - G.az);
-        if (T.ref == null) T.ref = d;
-        T.diffs.push(signed(d - T.ref));
-        T.bins.add(Math.floor(A.az / 10));
+        if (T.g != null) T.u += signed(G.az - T.g);
+        T.g = G.az; T.lejos = Math.max(T.lejos, Math.abs(T.u));
+        T.pares.push({ t: performance.now() / 1000, az: A.az, g: G.az });
       }
     }
-    $('#ochoBar').style.width = Math.round(Math.min(1, T.bins.size / 32) * 100) + '%';
-    const done = T.bins.size >= 32, late = Date.now() - T.t0 > 60000;
-    if (done || late) {
-      clearInterval(iv); $('#ochoTest').disabled = false; OCHO.test = null;
-      if (T.diffs.length < 20) { $('#ochoMsg').textContent = 'No alcancé a medir. Repite la vuelta apuntando al horizonte.'; return; }
-      const mean = T.diffs.reduce((x, y) => x + y, 0) / T.diffs.length, dev = T.diffs.map(x => x - mean);
-      const half = (Math.max(...dev) - Math.min(...dev)) / 2;
-      const cls = half <= 3 ? 'ok' : half <= 8 ? 'mid' : 'bad';
-      const txt = cls === 'ok' ? 'Brújula bien: varía ±' + nf(half, 1) + '° al girar. Calibra con un hito para corregir lo que queda.'
-        : cls === 'mid' ? 'Regular: varía ±' + nf(half, 1) + '° al girar. Repite el 8 más lejos de metales, o usa el modo vehículo con ancla.'
-        : 'Mala: varía ±' + nf(half, 1) + '° al girar. Hay interferencia (vehículo, estructura, funda con imán) o falta calibrar. Repite el 8 o usa el modo vehículo con ancla.';
-      $('#ochoMsg').textContent = late && !done ? 'La vuelta quedó incompleta (' + T.bins.size * 10 + '°), el resultado es aproximado.' : 'Vuelta completa.';
-      $('#ochoRes').innerHTML = '<div class="sector" style="border-color:' + (cls === 'ok' ? 'var(--vest)' : cls === 'mid' ? 'var(--warn)' : 'var(--bad)') + '"><b>' + esc(txt) + '</b></div>';
+    if (!T.vuelve && T.lejos >= 360) {
+      T.vuelve = true;
+      if (navigator.vibrate) navigator.vibrate([30, 60, 30]);
+      $('#ochoMsg').textContent = 'Bien. Ahora devuélvete girando hacia el otro lado, igual de despacio, hasta donde empezaste.';
     }
+    $('#ochoBar').style.width = Math.round(Math.max(0, Math.min(1, T.vuelve ? 1 - Math.abs(T.u) / T.lejos / 2 : T.lejos / 720)) * 100) + '%';
+    const done = T.vuelve && Math.abs(T.u) < 15, late = Date.now() - T.t0 > 90000;
+    if (!done && !late) return;
+    clearInterval(iv); $('#ochoTest').disabled = false; OCHO.test = null;
+    if (navigator.vibrate) navigator.vibrate([30, 60, 30]);
+    ochoResultado(done ? T.pares : null);
   }, 100);
+}
+function ochoResultado(pares) {
+  const muestra = (cls, txt) => { $('#ochoRes').innerHTML = '<div class="sector" style="border-color:' + (cls === 'ok' ? 'var(--vest)' : cls === 'mid' ? 'var(--warn)' : 'var(--bad)') + '"><b>' + esc(txt) + '</b></div>'; };
+  let c = null;
+  if (pares) try { c = Desvio.curva(pares); } catch (e) { c = null; }
+  if (!c || typeof c.error !== 'number') { $('#ochoMsg').textContent = 'La vuelta quedó incompleta. Repítela: 360° hacia un lado y de regreso.'; return; }
+  $('#ochoMsg').textContent = 'Vuelta de ida y regreso completa.';
+  S.vuelta = null;
+  if (!c.suficiente || c.amp > LIM.curvaAmp) {
+    const v = c.suficiente ? c.amp : c.cruda;
+    S.vuelta = { mala: v, t: Date.now() };
+    setCurva(null);
+    return muestra('bad', 'Brújula no confiable: varía ±' + nf(v, 1) + '° al girar' + (c.amp > LIM.curvaAmp ? '' : ' y de forma irregular') + '. No se corrigió. Aléjate de vehículos y metales, saca la funda con imán, haz el 8 y repite; o usa el modo vehículo con ancla.');
+  }
+  if (c.amp < 1.5) { setCurva(null); return muestra('ok', 'Brújula bien: varía ±' + nf(c.amp, 1) + '° al girar. No necesita corrección. Calibra con un hito para quitar lo que queda.'); }
+  const o = observer();
+  setCurva({ B: c.B, C: c.C, D: c.D, E: c.E, amp: c.amp, err: c.error, t: Date.now(), lat: o ? o.lat : null, lon: o ? o.lon : null });
+  muestra('ok', 'Corregida: la brújula se desviaba hasta ±' + nf(c.amp, 1) + '° según el rumbo y queda en unos ±' + nf(Math.max(0.5, c.error), 1) + '°. Vale 2 horas y hasta 500 m de aquí. ' + (S.cal ? 'Tu calibración con hito se ajustó.' : 'Ahora calibra con un hito.'));
 }
 function openOcho() {
   openSheet('sh-ocho');
@@ -1191,7 +1384,7 @@ $('#bOcho2').addEventListener('click', openOcho);
 $('#ochoGo').addEventListener('click', ochoStart);
 $('#ochoTest').addEventListener('click', ochoTest);
 
-/* ---------- Inclinación tipo clinómetro: dos lecturas opuestas sobre una mesa ---------- */
+/* ---------- Inclinación: visuales recíprocas entre dos marcas (A a B y B a A) ---------- */
 let tilt1 = null;
 function renderTilt() {
   $('#tiltInfo').textContent = S.tilt ? 'Corrección activa: el sensor marcaba ' + sg(S.tilt.b, 2) + '° de más (medido el ' + fmtT(S.tilt.t) + ').' : 'Sin corrección de inclinación.';
@@ -1200,24 +1393,27 @@ function renderTilt() {
 function tiltRead() {
   const m = meanVec(1500);
   if (!m) { toast('Sin datos de orientación'); return null; }
-  if (m.spread > 0.3) { toast('El teléfono se mueve: déjalo quieto sobre la mesa'); return null; }
-  const el = Geo.vecToAngles(m.v).el;
-  if (Math.abs(el) > 10) { toast('Para el teléfono vertical, con la cámara mirando hacia adelante'); return null; }
-  return el;
+  if (m.spread > 0.5) { toast('El teléfono se mueve: apóyalo en la marca'); return null; }
+  const r = Geo.vecToAngles(m.v);
+  if (Math.abs(r.el) > 10) { toast('Las marcas quedan muy desniveladas: usa dos casi a la misma altura'); return null; }
+  return r;
 }
-$('#tilt1').addEventListener('click', () => { const e = tiltRead(); if (e == null) return; tilt1 = e; renderTilt(); toast('Lectura 1: ' + sg(e, 2) + '°. Ahora gíralo para que mire al lado contrario y toca Medir 2.', 4200); });
+$('#tilt1').addEventListener('click', () => { const e = tiltRead(); if (e == null) return; tilt1 = e; renderTilt(); toast('De A a B: ' + sg(e.el, 2) + '°. Ahora anda a la marca B, apunta a la A y toca Medir 2.', 4200); });
 $('#tilt2').addEventListener('click', () => {
   const e = tiltRead(); if (e == null || tilt1 == null) return;
-  const b = (tilt1 + e) / 2;
-  S.tilt = { b, t: Date.now(), mesa: (tilt1 - e) / 2 }; store.set('visor.tilt', S.tilt); tilt1 = null; renderTilt();
+  const b = (tilt1.el + e.el) / 2, desn = (tilt1.el - e.el) / 2, giro = Math.abs(signed(e.az - tilt1.az));
+  if (giro < 140) return toast('Medir 2 debe apuntar en sentido contrario a Medir 1 (giraste ' + nf(giro, 0) + '°). Apunta de B hacia A.', 5200);
+  if (Math.abs(b) > LIM.tilt) { tilt1 = null; renderTilt(); return toast('No la guardé: daría ' + sg(b, 1) + '°, más que el error de un sensor. Repite apoyando la cámara en cada marca.', 5200); }
+  S.tilt = { b, t: Date.now(), desn, m: 'reciproca' }; store.set('visor.tilt', S.tilt); tilt1 = null; renderTilt();
   /* La corrección vertical de un hito ya incluía este error: se deja solo la del clinómetro. */
   if (S.cal && S.cal.dEl) { S.cal.dEl = 0; store.set('visor.cal', S.cal); }
   if (S.anchor && S.anchor.dEl) S.anchor.dEl = 0;
-  toast('Listo: el sensor marcaba ' + sg(b, 2) + '° de más (la mesa tenía ' + sg(S.tilt.mesa, 2) + '°). Corregido.', 4600);
+  toast('Listo: el sensor marcaba ' + sg(b, 2) + '° de más (desnivel entre marcas ' + sg(desn, 2) + '°). Corregido.', 4600);
 });
-$('#tiltClr').addEventListener('click', () => { S.tilt = null; tilt1 = null; store.set('visor.tilt', null); renderTilt(); toast('Corrección de inclinación borrada'); });
+$('#tiltClr').addEventListener('click', () => { clearTilt(); tilt1 = null; renderTilt(); toast('Corrección de inclinación borrada'); });
 
 /* ---------- Arranque ---------- */
+$('#bFix').addEventListener('pointerdown', () => { S.tap = performance.now(); });
 $('#bFix').addEventListener('click', () => fix());
 $('#bCal').addEventListener('click', openCal);
 $('#bCancel').addEventListener('click', exitCal);
@@ -1242,6 +1438,8 @@ $('#bStart').addEventListener('click', async () => {
   S.started = true;
   $('#start').classList.add('hidden');
   startOrientation(); startGPS(); startCamera(); wake();
+  if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => { });
+  if (S.avisoInicio) toast(S.avisoInicio, 7000);
   if (S.set.fixed) updGround(true);
 });
 $('#bCalTxt').textContent = vehicle() ? 'Anclar' : 'Calibrar';
@@ -1255,7 +1453,7 @@ let updBusy = false;
 async function checkUpdate(manual) {
   if (updBusy) return;
   try {
-    const r = await fetch('version.json?t=' + Date.now(), { cache: 'no-store' });
+    const r = await ft('version.json?t=' + Date.now(), 8000, { cache: 'no-store' });
     if (!r.ok) throw new Error(r.status);
     const v = String((await r.json()).version || '');
     if (!v || v === VERSION) { if (manual) toast('Ya tienes la última versión (' + VERSION + ')'); return; }
@@ -1284,6 +1482,12 @@ $('#bUpd').addEventListener('click', () => checkUpdate(true));
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') checkUpdate(); });
 setInterval(checkUpdate, 10 * 60 * 1000);
 checkUpdate();
-vialIndex();
-window.__visor = { S, Geo, DEM, autoPrefetch, fix, compute, castRay, report, kml, vialidad, compareTruth };
+/* Los paquetes se piden cuando el service worker ya controla la página, para que queden guardados desde la primera vez. */
+(async () => {
+  const sw = navigator.serviceWorker;
+  if (sw && !sw.controller) await Promise.race([new Promise(r => sw.addEventListener('controllerchange', r, { once: true })), espera(8000)]);
+  vialIndex(); refLoad().catch(() => { });
+})();
+addEventListener('online', () => refLoad().catch(() => { }));
+window.__visor = { S, Geo, RF, refLoad, refLocal, enrich, DEM, autoPrefetch, fix, compute, castRay, report, kml, vialidad, compareTruth };
 }

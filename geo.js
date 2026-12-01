@@ -134,6 +134,40 @@
     return { lat: latm + y / (R * D2R), lon: lonm + x / (R * D2R * c), d1: t1, d2: t2, angle };
   }
 
+  /* ---------- Ventana del disparo ---------- */
+  /* buf: [{t, v}], tToque: momento en que el dedo tocó la pantalla. Crece hacia atrás desde 150 ms antes del toque mientras la mira siga quieta. */
+  function ventana(buf, tToque, o) {
+    o = Object.assign({ guarda: 150, minimo: 350, maximo: 1500, corta: 0.45 }, o);
+    const t1 = tToque - o.guarda, xs = [];
+    for (let i = 0; i < buf.length; i++) if (buf[i].t <= t1 && buf[i].t >= t1 - o.maximo) xs.push({ t: buf[i].t, v: buf[i].v, i });
+    if (xs.length < 4) { for (let i = xs.length = 0; i < buf.length; i++) if (buf[i].t <= tToque + 30 && buf[i].t >= tToque - 1000) xs.push({ t: buf[i].t, v: buf[i].v, i }); }
+    if (!xs.length) return null;
+    const fin = xs[xs.length - 1].t, base = media(xs.filter(s => s.t >= fin - o.minimo)), lim = Math.max(o.corta, 3 * base.spread);
+    let k = xs.length - 1, fuera = 0;
+    for (let i = xs.length - 1; i >= 0; i--) {
+      const d = angEntre(xs[i].v, base.v);
+      if (fin - xs[i].t <= o.minimo) { k = i; continue; }
+      if (d > lim) { if (++fuera >= 3) break; } else { fuera = 0; k = i; }
+    }
+    const usa = xs.slice(k), m = media(usa);
+    return { v: m.v, spread: m.spread, n: usa.length, t0: usa[0].t, t1: fin, i: usa[usa.length - 1].i };
+  }
+  const angEntre = (a, b) => { const c = [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]; return Math.atan2(Math.hypot(...c), a[0] * b[0] + a[1] * b[1] + a[2] * b[2]) * R2D; };
+  /* Media direccional robusta, pesada por el tiempo que duró cada lectura. */
+  function media(xs) {
+    const w = xs.map((s, i) => { const a = i ? s.t - xs[i - 1].t : 33, b = i < xs.length - 1 ? xs[i + 1].t - s.t : 33; return Math.min(200, Math.max(1, (a + b) / 2)); });
+    let r = xs.map(() => 1), m = [0, 0, 0], sp = 0;
+    for (let it = 0; it < 4; it++) {
+      let x = 0, y = 0, z = 0;
+      xs.forEach((s, i) => { const k = w[i] * r[i]; x += k * s.v[0]; y += k * s.v[1]; z += k * s.v[2]; });
+      const n = Math.hypot(x, y, z) || 1; m = [x / n, y / n, z / n];
+      const d = xs.map(s => angEntre(s.v, m)), o = d.slice().sort((p, q) => p - q), md = o[o.length >> 1] || 1e-6;
+      sp = d.reduce((p, q) => p + q, 0) / d.length;
+      r = d.map(v => v <= 2 * md ? 1 : 2 * md / v);
+    }
+    return { v: m, spread: sp, n: xs.length };
+  }
+
   /* Teselas Terrarium (Mapzen/AWS). */
   function tileXY(lat, lon, z) {
     const n = 2 ** z, la = lat * D2R;
@@ -143,6 +177,6 @@
 
   const Geo = { R, D2R, R2D, norm360, destination, distance, bearing, cardinal, curvature, rayHeight, expectedElevation,
     toUTM, toDMS, declination, decimalYear, camFromEuler, camFromQuat, vecToAngles, profilePoints, intersectProfile,
-    crossBearings, tileXY, terrarium };
+    crossBearings, tileXY, terrarium, ventana };
   if (typeof module !== 'undefined' && module.exports) module.exports = Geo; else root.Geo = Geo;
 })(typeof window !== 'undefined' ? window : globalThis);

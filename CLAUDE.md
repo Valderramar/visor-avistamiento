@@ -16,6 +16,9 @@ App web (PWA) para Android que estima la ubicación de una columna de humo: el u
 | `decl.js` | Grilla de declinación magnética WMM2025 para Chile continental (1°, épocas 2026.0 y 2029.0). Generada con `pygeomag`. |
 | `sw.js` | Service worker: app de red primero con `cache: 'no-cache'`; teselas DEM, de mapa y celdas viales con caché primero. |
 | `version.json` | Versión publicada; la app la compara para autoactualizarse. |
+| `desvio.js` | Curva de desvío de la brújula (armónicos 1 y 2) medida con una vuelta de ida y otra de regreso contra el giroscopio; se descuenta en `rawOf()`. Vale 2 h y 500 m (`LIM`); el término constante lo pone el hito. |
+| `refer.js` | Elige y redacta la referencia de un punto (lugar, relieve, río, acceso, agua, alertas) sin red ni DOM, con la precisión de la zona. |
+| `data/ref/` | Base de referencias sin señal: `pack.json` (lugares, cruces, puentes y ríos por celda), `admin.json`, `agua.json`, `areas.json`, `index.json` (versión, fuentes, cobertura). |
 | `data/vial/` | Red Vial de Vialidad (MOP) para Los Lagos y Los Ríos en celdas de 0,1° (`c/<lat10>_<lon10>.json`) + `index.json`. La genera la Action. |
 | `tools/build-vial.mjs` | Descarga la Red Vial por región desde ArcGIS Online y la divide en celdas. `MOCK=` y `OUT=` para pruebas sin red. |
 | `.github/workflows/red-vial.yml` | Action «Descargar red vial» (manual con regiones, o al cambiar el script). Hace commit de `data/vial`. |
@@ -24,14 +27,14 @@ App web (PWA) para Android que estima la ubicación de una columna de humo: el u
 ## Cómo calcula
 
 1. **Orientación** (tres fuentes en `S.buf`): `q` = `AbsoluteOrientationSensor` (cuaternión), `e` = evento `deviceorientationabsolute`, `g` = giroscopio relativo (`RelativeOrientationSensor` o `deviceorientation` no absoluto). La cámara trasera es el eje −Z del equipo; el vector se pasa a marco Este-Norte-Arriba (`camFromQuat` / `camFromEuler`, verificados entre sí).
-2. **Correcciones** (en orden): inclinación tipo clinómetro (`S.tilt.b`, dos lecturas opuestas sobre una mesa) en `rawOf()`; luego, en `correct()`:
+2. **Correcciones** (en orden): inclinación por visuales recíprocas (`S.tilt.b`, de la marca A a la B y de vuelta; sobre una mesa no sirve, porque lo inclinado del apoyo queda como error del sensor) en `rawOf()`; luego, en `correct()`:
    - modo brújula: calibración con hito o punto conocido (`S.cal.dAz/dEl`, guarda la fuente usada) o, si no hay, la declinación WMM;
-   - modo vehículo: ancla del giroscopio (`S.anchor`), con un hito o con el rumbo GPS del vehículo en un tramo recto. Sin ancla no se puede fijar: el botón principal pasa a «Anclar».
+   - modo vehículo: ancla del giroscopio (`S.anchor`), con un hito o con el rumbo GPS del vehículo en un tramo recto. Sin ancla no se puede fijar: el botón principal pasa a «Anclar». El ancla vence a los 5 min y se borra al salir de la app o si el giroscopio se corta; pasado el minuto avisa y ensancha el rumbo con 1°/min (supuesto, falta medirlo).
 3. **Altura del observador**: cota del DEM en la posición (o cota manual) + altura de ojos + altura extra (torre). No se usa la altitud GPS salvo como último recurso.
 4. **Rayo**: perfil cada 15 m con teselas Terrarium z12 (AWS, ~30 m); respaldo Open-Meteo (Copernicus 90 m); sin señal usa lo guardado hasta el primer hueco (`cover`). Curvatura y refracción con k = 0,13. Primer cruce = punto estimado.
-5. **Zona**: 8 rayos con ±error de rumbo y de ángulo. Los bordes sin cruce se cortan en el horizonte de cada rumbo.
+5. **Zona**: 8 rayos con ±error de rumbo y de ángulo, agrandada con el error del GPS. Los bordes sin cruce se cortan en el horizonte de cada rumbo. `avisosDe()` junta los motivos para no confiar (GPS malo o viejo, ancla antigua, cruce a menos de 300 m, punto en mar o lago) y van en la hoja, el reporte («OJO:») y la bitácora. Los límites están en `LIM`.
 6. **Horizonte**: si la mira pasa sobre el terreno, se entrega el horizonte visible (mayor ángulo del DEM) como punto de referencia (`hit.kind = 'horizonte'`), con la zona posible detrás hasta el último terreno.
-7. **Referencias** del punto: sector (Nominatim), localidades cercanas (Overpass), ruta con km oficial, costado y pista/calzada hacia qué localidad (Red Vial de Vialidad: primero celdas locales, luego consulta en línea, luego OpenStreetMap).
+7. **Referencias** del punto: dentro de la cobertura de `data/ref` las arma `refer.js` en el teléfono, sin consultar a nadie; fuera de ella, sector (Nominatim), localidades cercanas (Overpass), ruta con km oficial, costado y pista/calzada hacia qué localidad (Red Vial de Vialidad: primero celdas locales, luego consulta en línea, luego OpenStreetMap).
 
 ## Convenciones
 
@@ -58,7 +61,7 @@ npm run e2e         # flujo completo con capturas en tests/shots/
 ```
 
 - Usan Chrome instalado (`tests/_chrome.js`; se puede fijar `CHROME_PATH`). En Windows: `C:\Program Files\Google\Chrome\Application\chrome.exe`.
-- `e2e.js`: terreno sintético (cerro gaussiano), orientación por eventos sintéticos, mocks de Nominatim, Overpass y Vialidad, red vial de prueba construida con `tools/build-vial.mjs` desde `fixtures/mock-vial.json`. Comprueba la intersección contra un cálculo independiente, el cruce de rumbos, la calibración (sesgo de brújula), el modo vehículo (ancla con hito, con el camino y de un toque), el horizonte, comparar y calibrar con un punto real, la inclinación tipo clinómetro y el ángulo de clinómetro externo.
+- `e2e.js`: terreno sintético (cerro gaussiano), orientación por eventos sintéticos, mocks de Nominatim, Overpass y Vialidad, red vial de prueba construida con `tools/build-vial.mjs` desde `fixtures/mock-vial.json`. Comprueba la intersección contra un cálculo independiente, el cruce de rumbos, la calibración (sesgo de brújula), el modo vehículo (ancla con hito, con el camino y de un toque), el horizonte, comparar y calibrar con un punto real, la inclinación por visuales recíprocas y el ángulo de clinómetro externo.
 - `offline.js`: precarga automática y cálculo con terreno parcial. `ocho.js`: calibración del 8 y prueba de vuelta completa. `update.js`: autoactualización. `vial-real.js`: consulta las celdas viales reales del repo.
 - Los resultados se imprimen por consola (no son aserciones): revisar las líneas `EXPECTED`, `CROSS`, `AFTER CAL`, `TILT`, `HORIZON` y `ERRORS []`.
 

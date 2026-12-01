@@ -21,13 +21,13 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   await sleep(9500);
   console.log('OCHO', await pg.$eval('#ochoMsg', e => e.textContent), '| bar', await pg.$eval('#ochoBar', e => e.style.width));
   await pg.evaluate(() => clearInterval(window.__iv));
-  // prueba: vuelta completa con brújula de error sinusoidal 6°
-  await pg.evaluate(() => { let h = 0; window.__iv = setInterval(() => { h += 0.9; const err = 6 * Math.sin(h * Math.PI / 180); const dec = 7.1;
+  // prueba: vuelta de ida y regreso con brújula de error sinusoidal 6°
+  await pg.evaluate(() => { let h = 0, d = 0.9; window.__iv = setInterval(() => { h += d; if (h > 390) d = -0.9; const err = 6 * Math.sin(h * Math.PI / 180); const dec = 7.1;
     const mag = h - dec + err; window.dispatchEvent(new DeviceOrientationEvent('deviceorientationabsolute', { alpha: ((360 - mag) % 360 + 360) % 360, beta: 90, gamma: 0, absolute: true }));
     window.dispatchEvent(new DeviceOrientationEvent('deviceorientation', { alpha: ((360 - (h + 33)) % 360 + 360) % 360, beta: 90, gamma: 0, absolute: false })); }, 50); });
   await sleep(800);
   await pg.$eval('#ochoTest', e => e.click());
-  await sleep(22000);
+  await sleep(50000);
   console.log('TEST', await pg.$eval('#ochoMsg', e => e.textContent), '|', await pg.$eval('#ochoRes', e => e.innerText));
   await pg.screenshot({ path: path.join(__dirname, 'shots', '19_ocho_test.png') });
   console.log('ERRORS', errs);

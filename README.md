@@ -36,5 +36,6 @@ App web (PWA) para Android que estima dónde está una columna de humo. Apuntas 
 - Mapas: © OpenStreetMap contributors, © OpenTopoMap (CC-BY-SA), imágenes Esri World Imagery.
 - Geocodificación: Nominatim y Overpass API (datos © OpenStreetMap, ODbL).
 - Red vial y kilometraje: Dirección de Vialidad, MOP (servicio Red_Vial publicado en ArcGIS Online por Esri Chile, actualización a noviembre de 2021).
+- Referencias sin señal (Los Lagos y Los Ríos, `data/ref`): © OpenStreetMap contributors (ODbL), INE, Dirección de Vialidad MOP y las demás fuentes citadas en `data/ref/index.json`.
 - Declinación magnética: World Magnetic Model 2025 (NOAA/BGS).
 - Mapa interactivo: Leaflet 1.9.4.

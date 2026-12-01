@@ -234,7 +234,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   await page.waitForFunction(() => window.__visor.S.last && window.__visor.S.last.how === 'cal' && (window.__visor.S.last.hit || window.__visor.S.last.err), { timeout: 15000 });
   const after = await page.evaluate(() => { const r = window.__visor.S.last; return { az: r.az, el: r.el, hit: r.hit }; });
   console.log('AFTER CAL az', after.az.toFixed(2), 'el', after.el.toFixed(2), 'dist to truth (m):', Geo.distance(after.hit.lat, after.hit.lon, T[0], T[1]).toFixed(1));
-  // inclinación tipo clinómetro: sensor con +0,4° de error, mesa inclinada 0,3°
+  // inclinación por visuales recíprocas: sensor con +0,4° de error, desnivel de 0,3° entre las marcas
   await page.$eval('#rNew', e => e.click()).catch(() => {}); await sleep(400);
   await page.$eval('#bSet', e => e.click()); await sleep(500);
   await aim(0, 0.3 + 0.4); await sleep(1700);
@@ -242,7 +242,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   await aim(180, -0.3 + 0.4); await sleep(1700);
   await page.$eval('#tilt2', e => e.click()); await sleep(300);
   const tl = await page.evaluate(() => ({ tilt: window.__visor.S.tilt, info: document.querySelector('#tiltInfo').textContent }));
-  console.log('TILT (expect b 0.40, mesa 0.30)', tl.tilt.b.toFixed(3), tl.tilt.mesa.toFixed(3), '|', tl.info);
+  console.log('TILT (expect b 0.40, desn 0.30)', tl.tilt.b.toFixed(3), tl.tilt.desn.toFixed(3), '|', tl.info);
   await page.$eval('#sh-set [data-close]', e => e.click()); await sleep(400);
   await aim(45, 2.0 + 0.4); await sleep(1500);
   const hudEl = await page.$eval('#el', e => e.textContent);
