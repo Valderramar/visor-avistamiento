@@ -88,8 +88,11 @@ button.chip{min-height:36px;padding:8px 12px;cursor:pointer}
 a.btn{text-decoration:none;color:var(--ink)}
 
 /* Hojas */
-.sheet{position:fixed;left:0;right:0;bottom:0;z-index:30;max-height:92%;height:92%;background:var(--forest);border-radius:20px 20px 0 0;box-shadow:0 -8px 30px rgba(0,0,0,.5);display:flex;flex-direction:column;transform:translateY(105%);transition:transform .25s ease-out}
-.sheet.open{transform:none}
+.sheet{position:fixed;left:0;right:0;bottom:0;z-index:30;max-height:92%;height:92%;background:var(--forest);border-radius:20px 20px 0 0;box-shadow:0 -8px 30px rgba(0,0,0,.5);display:flex;flex-direction:column;transform:translateY(105%);visibility:hidden;transition:transform .25s ease-out,visibility 0s .25s}
+.sheet.open{transform:none;visibility:visible;transition:transform .25s ease-out}
+.pausa{position:fixed;inset:0;z-index:25;background:rgba(6,20,15,.94);display:grid;place-content:center;text-align:center;padding:24px;width:100%}
+.pausa b{font:700 30px/1.2 var(--num)}
+.pausa span{color:var(--muted);margin-top:8px}
 @media (prefers-reduced-motion:reduce){.sheet{transition:none}}
 .sh-head{display:flex;align-items:center;gap:10px;padding:14px 16px 10px;border-bottom:1px solid var(--line)}
 .sh-head h2{flex:1;margin:0;font:700 26px/1.1 var(--num)}
@@ -344,6 +347,7 @@ h3{font:700 20px/1.2 var(--num);margin:22px 0 8px}
   </div>
 </section>
 
+<button id="pausa" class="pausa hidden"><b>En pausa</b><span>La cámara y los sensores están apagados para que el teléfono no se caliente. Toca para seguir.</span></button>
 <div id="upd" class="upd hidden" role="status"><span id="updTxt">Versión nueva disponible</span><button id="updGo" class="btn sm lime">Actualizar</button><button id="updX" class="x" aria-label="Más tarde" style="width:40px;height:40px">✕</button></div>
 <div id="toast" role="status"></div>
 

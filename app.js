@@ -1,7 +1,7 @@
 /* Visor de avistamiento: interfaz, sensores, terreno, mapa y bitácora. */
 {
 'use strict';
-const VERSION = '1.15.0';
+const VERSION = '1.15.1';
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const parseNum = s => parseFloat(String(s ?? '').trim().replace('−', '-').replace(',', '.'));
@@ -47,14 +47,17 @@ function toast(msg, ms = 2800) { const t = $('#toast'); t.textContent = msg; t.c
 
 /* ---------- Hojas con botón atrás de Android ---------- */
 let openId = null;
+function ochoAnima() { try { const a = $('#ochoArt'); openId === 'sh-ocho' && !matchMedia('(prefers-reduced-motion: reduce)').matches ? a.unpauseAnimations() : a.pauseAnimations(); } catch (e) { } }
 function openSheet(id) {
   if (openId === id) return;
   if (openId) $('#' + openId).classList.remove('open'); else history.pushState({ sheet: id }, '');
   openId = id; $('#' + id).classList.add('open');
+  ochoAnima(); camara();
 }
 function closeSheet(fromPop) {
   if (!openId) return;
   $('#' + openId).classList.remove('open'); openId = null;
+  ochoAnima(); camara();
   if (!fromPop) history.back();
 }
 addEventListener('popstate', () => { if (openId) closeSheet(true); });
@@ -126,26 +129,30 @@ function demTilesAround(lat, lon, r) {
   return list;
 }
 async function warmAll(list, onStep) {
-  let done = 0, fail = 0; const total = list.length, q = list.slice();
-  const worker = async () => { while (q.length) { const [x, y] = q.shift(); if (!(await DEM.warm(x, y))) fail++; done++; if (onStep) onStep(done, total); } };
+  let done = 0, fail = 0; const faltan = [], total = list.length, q = list.slice();
+  const worker = async () => { while (q.length) { const [x, y] = q.shift(); if (!(await DEM.warm(x, y))) { fail++; faltan.push([x, y]); } done++; if (onStep) onStep(done, total); } };
   await Promise.all([1, 2, 3, 4].map(worker));
-  return { total, fail };
+  return { total, fail, faltan };
 }
 /* Precarga automática: con señal, guarda el terreno y la red vial alrededor (radio = alcance) cada vez que te mueves 5 km. */
-let preAt = null, preBusy = false;
+let preAt = null, preBusy = false, preNo = 0, preFalta = null;
 async function autoPrefetch() {
-  if (!S.set.autoDl || preBusy || navigator.onLine === false) return;
+  if (!S.set.autoDl || preBusy || S.pausa || navigator.onLine === false || Date.now() < preNo) return;
   const o = observer(); if (!o) return;
   if (preAt && Geo.distance(o.lat, o.lon, preAt.lat, preAt.lon) < 5000) return;
   preBusy = true;
   try {
     const r = Math.min(40, Math.max(10, num('range'))) * 1000;
-    const { fail } = await warmAll(demTilesAround(o.lat, o.lon, r));
-    try { const idx = await vialIndex(); if (idx) await Promise.all(vialKeys(idx, o.lat, o.lon, r).map(k => vialCell(idx, k).catch(() => { }))); } catch (e) { }
-    if (!fail) { preAt = { lat: o.lat, lon: o.lon, t: Date.now(), r }; S.preAt = preAt; }
+    const sigue = preFalta && Geo.distance(o.lat, o.lon, preFalta.lat, preFalta.lon) < 5000;
+    const { fail, faltan } = await warmAll(sigue ? preFalta.list : demTilesAround(o.lat, o.lon, r));
+    await refLoad().catch(() => { });
+    /* Lo que falló se reintenta solo, y recién en 5 minutos: insistir en cada lectura del GPS calienta el teléfono. */
+    preFalta = fail ? { lat: o.lat, lon: o.lon, list: faltan } : null;
+    if (fail) preNo = Date.now() + 300000;
+    else { preAt = { lat: o.lat, lon: o.lon, t: Date.now(), r }; S.preAt = preAt; }
   } finally { preBusy = false; }
 }
-addEventListener('online', () => { preAt = null; autoPrefetch(); });
+addEventListener('online', () => { preNo = Math.min(preNo, Date.now() + 15000); });
 async function elevAt(lat, lon) {
   const [h] = await DEM.heights([[lat, lon]]);
   if (isFinite(h)) return { h, src: 'DEM' };
@@ -185,8 +192,6 @@ function dropAnchor() {
   if (vehicle()) toast('Ancla borrada: el giroscopio se interrumpió. Vuelve a anclar antes de medir.', 4200);
 }
 const anchorOk = () => S.anchor && Date.now() - S.anchor.t < LIM.anclaMax * 1000;
-/* Chrome no manda eventos de orientación mientras el giro sea menor a 0,1° (teléfono apoyado): si el acelerómetro sigue llegando, la última lectura vale. */
-addEventListener('devicemotion', e => { const g = e.accelerationIncludingGravity; if (!g || g.x == null) return; const t = performance.now(); if (S.lastM && t - S.lastM > 3000) S.cutM = t; S.lastM = t; });
 const fresh = k => {
   const n = performance.now(), d = n - S.lastT[k];
   return d < 900 || (S.lastT[k] > 0 && k !== 'q' && !(k === 'g' && S.gq) && d < 60000 && S.lastM > 0 && n - S.lastM < 500);
@@ -221,45 +226,82 @@ function meanVec(ms, k) {
   for (const s of xs) sp += Math.acos(Math.min(1, s.v[0] * m[0] + s.v[1] * m[1] + s.v[2] * m[2]));
   return { v: m, spread: sp / xs.length * Geo.R2D, n: xs.length };
 }
+/* Solo se escucha lo que se usa: cada sensor encendido calienta el teléfono.
+   El absoluto llega por sensor o por evento (es el mismo dato); el giroscopio, solo para vehículo, sol y prueba de brújula. */
+const SENS = { q: null, g: null, qOn: false, gOn: false, e: false, r: false, m: false, t0: 0 };
+const EV_ABS = 'ondeviceorientationabsolute' in window ? 'deviceorientationabsolute' : 'deviceorientation';
+const onAbs = e => {
+  if (EV_ABS === 'deviceorientation' && !e.absolute && e.webkitCompassHeading == null) { S.relative = true; return; }
+  if (e.alpha == null && e.webkitCompassHeading == null) return;
+  pushVec(Geo.camFromEuler(e.webkitCompassHeading != null ? 360 - e.webkitCompassHeading : e.alpha, e.beta, e.gamma), 'e');
+};
+const onRel = e => { if (!e.absolute && e.alpha != null && !S.gq) pushVec(Geo.camFromEuler(e.alpha, e.beta, e.gamma), 'g'); };
+/* Chrome no manda eventos de orientación mientras el giro sea menor a 0,1° (teléfono apoyado): si el acelerómetro sigue llegando, la última lectura vale. */
+const onMot = e => { const g = e.accelerationIncludingGravity; if (!g || g.x == null) return; const t = performance.now(); if (S.lastM && t - S.lastM > 3000) S.cutM = t; S.lastM = t; };
+function oye(k, quiere, ev, fn) { if (SENS[k] === quiere) return; SENS[k] = quiere; (quiere ? addEventListener : removeEventListener)(ev, fn); }
+function sensor(k, quiere) {
+  const s = SENS[k], f = k + 'On';
+  if (!s || SENS[f] === quiere) return;
+  SENS[f] = quiere;
+  try { quiere ? s.start() : s.stop(); } catch (e) { }
+  if (!quiere) { S.lastT[k] = 0; S.buf[k] = []; }
+}
+function ajustaSensores() {
+  if (!S.started) return;
+  const ancla = vehicle() && anchorOk(), act = !S.pausa || ancla, abs = act && !S.pausa && !vehicle();
+  const gir = act && (vehicle() || !!(S.target && S.target.astro) || openId === 'sh-ocho' || openId === 'sh-set');
+  sensor('q', abs && S.set.src !== 'evento');
+  sensor('g', gir);
+  const e = abs && (S.set.src === 'evento' || !(S.qOn && fresh('q'))), r = gir && !S.gq;
+  if (SENS.r && !r) { if (!S.gq) { S.lastT.g = 0; S.buf.g = []; } }
+  oye('e', e, EV_ABS, onAbs); oye('r', r, 'deviceorientation', onRel); oye('m', e || r, 'devicemotion', onMot);
+}
 function startOrientation() {
-  const h = e => {
-    if (e.alpha == null && e.webkitCompassHeading == null) return;
-    const a = e.webkitCompassHeading != null ? 360 - e.webkitCompassHeading : e.alpha;
-    pushVec(Geo.camFromEuler(a, e.beta, e.gamma), 'e');
-  };
-  if ('ondeviceorientationabsolute' in window) { addEventListener('deviceorientationabsolute', h); S.evOn = 'deviceorientationabsolute'; }
-  else { addEventListener('deviceorientation', e => { if (e.absolute || e.webkitCompassHeading != null) h(e); else S.relative = true; }); S.evOn = 'deviceorientation'; }
-  /* Giroscopio sin magnetómetro: inmune al metal del vehículo, rumbo relativo que se ancla a una referencia. */
-  addEventListener('deviceorientation', e => { if (!e.absolute && e.alpha != null && !S.gq) pushVec(Geo.camFromEuler(e.alpha, e.beta, e.gamma), 'g'); });
+  S.evOn = EV_ABS;
   if ('RelativeOrientationSensor' in window) {
     try {
-      const r = new RelativeOrientationSensor({ frequency: 30, referenceFrame: 'device' });
+      const r = SENS.g = new RelativeOrientationSensor({ frequency: 30, referenceFrame: 'device' });
       r.addEventListener('reading', () => { if (!S.gq) { S.gq = true; S.buf.g = []; dropAnchor(); } pushVec(Geo.camFromQuat(r.quaternion), 'g'); });
-      r.addEventListener('error', () => { try { r.stop(); } catch (e) { } });
-      r.start();
+      r.addEventListener('error', () => { SENS.g = null; });
     } catch (e) { /* sin sensor relativo */ }
   }
   if ('AbsoluteOrientationSensor' in window) {
     try {
-      const s = new AbsoluteOrientationSensor({ frequency: 30, referenceFrame: 'device' });
+      const s = SENS.q = new AbsoluteOrientationSensor({ frequency: 30, referenceFrame: 'device' });
       s.addEventListener('reading', () => { S.qOn = true; pushVec(Geo.camFromQuat(s.quaternion), 'q'); });
-      s.addEventListener('error', ev => { S.qErr = (ev.error && ev.error.name) || 'error'; try { s.stop(); } catch (e) { } });
-      s.start();
+      s.addEventListener('error', ev => { S.qErr = (ev.error && ev.error.name) || 'error'; SENS.q = null; });
     } catch (e) { S.qErr = e.name || 'no disponible'; }
   } else S.qErr = 'no disponible';
+  ajustaSensores();
 }
+/* La cámara es lo que más calienta: 720p y solo mientras se ve la mira. */
+let camT = 0, camPide = false;
+function camara() {
+  clearTimeout(camT);
+  const quiere = S.started && !S.pausa && !document.hidden && !openId;
+  if (quiere) startCamera(); else camT = setTimeout(stopCamera, openId && !document.hidden && !S.pausa ? 2500 : 0);
+}
+function stopCamera() { if (!S.cam) return; S.cam.getTracks().forEach(t => t.stop()); S.cam = null; $('#cam').srcObject = null; }
 async function startCamera() {
+  if (S.cam || camPide) return;
+  camPide = true;
   try {
-    const st = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1080 } }, audio: false });
-    const v = $('#cam'); v.srcObject = st; await v.play().catch(() => { });
+    const st = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 24, max: 30 } }, audio: false });
+    camPide = false;
+    S.cam = st; S.camErr = null;
+    const v = $('#cam'); v.srcObject = st; v.classList.remove('hidden'); $('#nocam').classList.add('hidden'); await v.play().catch(() => { });
+    if (S.pausa || document.hidden || openId) camara();
     const tr = st.getVideoTracks()[0], cap = tr.getCapabilities ? tr.getCapabilities() : {};
     if (cap.zoom && cap.zoom.max > cap.zoom.min) {
-      const z = $('#zoom');
-      z.min = cap.zoom.min; z.max = Math.min(cap.zoom.max, 10); z.step = cap.zoom.step || 0.1; z.value = tr.getSettings().zoom || cap.zoom.min;
+      const z = $('#zoom'), pone = () => tr.applyConstraints({ advanced: [{ zoom: +z.value }] }).catch(() => { });
+      z.min = cap.zoom.min; z.max = Math.min(cap.zoom.max, 10); z.step = cap.zoom.step || 0.1;
+      if (S.zoom) { z.value = S.zoom; pone(); } else z.value = tr.getSettings().zoom || cap.zoom.min;
       $('#zoomwrap').classList.remove('hidden');
-      z.addEventListener('input', () => tr.applyConstraints({ advanced: [{ zoom: +z.value }] }).catch(() => { }));
+      z.oninput = () => { S.zoom = z.value; pone(); };
     }
   } catch (e) {
+    camPide = false;
+    if (S.camErr === null) { S.camErr = e.name || 'error'; camT = setTimeout(camara, 1500); return; }
     S.camErr = e.name || 'error';
     $('#cam').classList.add('hidden'); $('#nocam').classList.remove('hidden');
   }
@@ -275,9 +317,30 @@ function startGPS() {
     autoPrefetch();
   };
   const onErr = e => { S.gpsErr = e.code === 1 ? 'Permiso de ubicación denegado' : 'Sin señal GPS'; };
-  navigator.geolocation.watchPosition(onPos, onErr, { enableHighAccuracy: true, maximumAge: 3000, timeout: 30000 });
+  S.gps = quiere => {
+    if (quiere && S.gpsW == null) S.gpsW = navigator.geolocation.watchPosition(onPos, onErr, { enableHighAccuracy: true, maximumAge: 3000, timeout: 30000 });
+    if (!quiere && S.gpsW != null) { navigator.geolocation.clearWatch(S.gpsW); S.gpsW = null; }
+  };
+  S.gps(true);
   /* Si el teléfono está quieto y no llegan lecturas, se pide una para que la antigüedad sea real. */
-  setInterval(() => { if (!document.hidden && S.pos && gpsAge(S.pos) > 20) navigator.geolocation.getCurrentPosition(onPos, onErr, { enableHighAccuracy: true, maximumAge: 0, timeout: 15000 }); }, 20000);
+  setInterval(() => { if (!document.hidden && !S.pausa && S.pos && gpsAge(S.pos) > 20) navigator.geolocation.getCurrentPosition(onPos, onErr, { enableHighAccuracy: true, maximumAge: 0, timeout: 15000 }); }, 20000);
+}
+/* Pausa: 2 minutos sin tocar ni mover el teléfono (5 si hay ancla de vehículo). */
+let ultUso = Date.now(), refUso = null;
+for (const ev of ['pointerdown', 'scroll', 'keydown']) addEventListener(ev, () => { ultUso = Date.now(); }, { capture: true, passive: true });
+function usoPorGiro(r) { if (!refUso || Math.abs(signed(r.az - refUso.az)) > 8 || Math.abs(r.el - refUso.el) > 8) { refUso = { az: r.az, el: r.el }; ultUso = Date.now(); } }
+function miraPausa() {
+  if (!S.started || S.pausa || document.hidden || S.astro || OCHO.on || OCHO.test) return;
+  if (Date.now() - ultUso > (vehicle() && anchorOk() ? 300000 : 120000)) pausar(true);
+}
+function pausar(si) {
+  if (S.pausa === si) return;
+  S.pausa = si; ultUso = Date.now();
+  $('#pausa').classList.toggle('hidden', !si);
+  if (S.gps) S.gps(!si);
+  if (si) { if (S.wl) { S.wl.release().catch(() => { }); S.wl = null; } } else wake();
+  if (si && !(vehicle() && anchorOk())) S.anchor = null;
+  ajustaSensores(); camara();
 }
 const gpsAge = o => o && !o.fixed && o.t ? (Date.now() - o.t) / 1000 : 0;
 function observer() {
@@ -303,8 +366,10 @@ async function updGround(force) {
 }
 async function wake() { try { if (navigator.wakeLock) S.wl = await navigator.wakeLock.request('screen'); } catch (e) { } }
 document.addEventListener('visibilitychange', () => {
+  camara();
   if (document.visibilityState !== 'visible') { S.anclaPerdida = S.anclaPerdida || !!S.anchor; S.anchor = null; return; }
-  if (S.started) wake();
+  ultUso = Date.now();
+  if (S.started && !S.pausa) wake();
   if (S.anclaPerdida) { S.anclaPerdida = false; if (vehicle()) toast('Ancla borrada al salir de la app. Vuelve a anclar antes de medir.', 4200); }
 });
 
@@ -342,32 +407,39 @@ const zoneFor = lon => S.set.zone === 'auto' ? undefined : +S.set.zone;
 const utmStr = (lat, lon) => { const u = Geo.toUTM(lat, lon, zoneFor(lon)); return u.zone + u.hemi + ' ' + Math.round(u.e) + ' E ' + Math.round(u.n) + ' N'; };
 
 /* ---------- HUD ---------- */
-function chip(el, cls, text) { el.className = 'chip ' + cls; el.innerHTML = '<i></i>' + esc(text); }
+/* Solo se escribe en pantalla lo que cambió. */
+const put = (q, t) => { const el = $(q); if (el.textContent !== t) el.textContent = t; };
+function chip(el, cls, text) { const c = 'chip ' + cls; if (el.className !== c) el.className = c; if (el.textContent !== text || !el.firstElementChild) el.innerHTML = '<i></i>' + esc(text); }
+let nTick = 0;
 function tick() {
+  if (document.hidden || S.pausa) return;
+  ajustaSensores();
+  if (openId && openId !== 'sh-set' && ++nTick % 8) return;
   const m = meanVec(350), o = observer();
   if (m) {
     const raw = rawOf(m), c = correct(raw, o) || { az: NaN, el: raw.el };
-    $('#az').textContent = isFinite(c.az) ? nf(c.az, 1) + '°' : '—';
-    $('#card').textContent = isFinite(c.az) ? Geo.cardinal(c.az) : (vehicle() ? 'ancla' : '');
-    $('#el').textContent = sg(c.el, 1) + '°';
+    usoPorGiro(raw);
+    put('#az', isFinite(c.az) ? nf(c.az, 1) + '°' : '—');
+    put('#card', isFinite(c.az) ? Geo.cardinal(c.az) : (vehicle() ? 'ancla' : ''));
+    put('#el', sg(c.el, 1) + '°');
     const sp = m.spread;
     chip($('#stab'), sp < 0.35 ? 'ok' : sp < 1 ? 'mid' : 'bad', (sp < 0.35 ? 'Estable ' : sp < 1 ? 'Casi ' : 'Moviendo ') + '±' + nf(sp, 1) + '°');
     if (S.mode === 'cal' && S.target && o && !S.astro) {
       const mt = metaDe(o), tAz = mt.az, dA = signed(tAz - c.az);
       let s = !isFinite(c.az) ? (S.target.astro ? 'Centra la mira' : 'Mira la cumbre') : Math.abs(dA) < 0.4 ? 'Rumbo ✓' : (dA > 0 ? 'Gira → ' : '← Gira ') + nf(Math.abs(dA), 1) + '°';
       if (mt.el != null && (S.target.astro || S.set.calEl)) { const dE = mt.el - c.el; s += Math.abs(dE) < 0.3 ? ' · Altura ✓' : (dE > 0 ? ' · Sube ' : ' · Baja ') + nf(Math.abs(dE), 1) + '°'; }
-      $('#gDelta').textContent = s;
+      put('#gDelta', s);
     }
   } else {
-    $('#az').textContent = '—'; $('#el').textContent = '—'; $('#card').textContent = '';
+    put('#az', '—'); put('#el', '—'); put('#card', '');
     chip($('#stab'), 'bad', S.relative ? 'Sin brújula' : 'Sin sensor');
   }
   const vUn = vehicle() && !anchorOk() && S.mode !== 'cal';
   if (vUn) {
-    $('#bFix').textContent = 'Anclar'; $('#bFix').classList.add('cal'); $('#bFix').disabled = !m;
+    put('#bFix', 'Anclar'); $('#bFix').classList.add('cal'); $('#bFix').disabled = !m;
     const c = vehicleCourse();
     $('#guide').classList.remove('hidden');
-    $('#gName').textContent = S.anchor ? 'El ancla venció: ancla de nuevo' : 'Primero ancla el rumbo';
+    put('#gName', S.anchor ? 'El ancla venció: ancla de nuevo' : 'Primero ancla el rumbo');
     $('#gDelta').textContent = c.err ? 'Vehículo detenido' : 'Camino ' + nf(c.az, 0) + '° ' + Geo.cardinal(c.az) + ' · ' + Math.round(c.speed * 3.6) + ' km/h ✓';
     $('#gInfo').textContent = c.err ? 'Avanza recto a más de 15 km/h y apunta al centro del camino, o toca Anclar para usar un hito.' : 'Apunta la mira al centro del camino, lejos, y toca Anclar.';
     S.vUnShown = true;
@@ -1115,6 +1187,7 @@ function renderSol(o) {
 }
 function setAstro(k) {
   S.target = { name: k === 'sol' ? 'Sol' : 'Luna', astro: k }; S.mode = 'cal'; S.astro = null;
+  ajustaSensores();
   $('#bFix').textContent = vehicle() ? 'Anclar' : 'Calibrar'; $('#bFix').classList.add('cal'); $('#reticle').classList.add('cal');
   $('#guide').classList.remove('hidden'); $('#bCancel').classList.remove('hidden');
   $('#gName').textContent = 'Apunta a ' + ASTRO[k].n;
@@ -1378,8 +1451,8 @@ function ochoUp(e) {
   OCHO_DIRS.forEach((d, i) => { const c = d[0] * u[0] + d[1] * u[1] + d[2] * u[2]; if (c > bd) { bd = c; bi = i; } });
   if (bi >= 0) OCHO.bins.add(bi);
 }
-addEventListener('deviceorientation', ochoUp);
 function ochoStart() {
+  addEventListener('deviceorientation', ochoUp);
   OCHO.on = true; OCHO.bins = new Set(); OCHO.t0 = Date.now();
   $('#ochoGo').disabled = true; $('#ochoRes').innerHTML = '';
   $('#ochoMsg').textContent = 'Muévelo como quieras: de frente, de lado, boca arriba y boca abajo.';
@@ -1387,14 +1460,14 @@ function ochoStart() {
     const p = Math.min(1, OCHO.bins.size / OCHO.need), tp = Math.min(1, (Date.now() - OCHO.t0) / 6000);
     $('#ochoBar').style.width = Math.round(Math.min(p, tp) * 100) + '%';
     if ((p >= 1 && tp >= 1) || (OCHO.bins.size >= 3 && Date.now() - OCHO.t0 > 15000)) {
-      clearInterval(iv); OCHO.on = false; $('#ochoGo').disabled = false; $('#ochoGo').textContent = 'Repetir';
+      clearInterval(iv); OCHO.on = false; removeEventListener('deviceorientation', ochoUp); $('#ochoGo').disabled = false; $('#ochoGo').textContent = 'Repetir';
       if (navigator.vibrate) navigator.vibrate([30, 60, 30]);
       setCurva(null); S.vuelta = null;
       $('#ochoMsg').textContent = 'Listo. Ahora toca Probar y corregir: una vuelta de ida y otra de regreso.';
       if (S.cal) $('#ochoRes').innerHTML = '<div class="warnbox">Tienes una calibración con hito anterior al 8. Como la brújula pudo cambiar, conviene repetirla. <button class="btn sm" id="ochoClr" style="margin-top:8px">Borrar la calibración anterior</button></div>';
       if ($('#ochoClr')) $('#ochoClr').onclick = () => { S.cal = null; store.set('visor.cal', null); $('#ochoRes').innerHTML = ''; toast('Calibración anterior borrada'); updStatus(); };
     } else if (Date.now() - OCHO.t0 > 30000) {
-      clearInterval(iv); OCHO.on = false; $('#ochoGo').disabled = false;
+      clearInterval(iv); OCHO.on = false; removeEventListener('deviceorientation', ochoUp); $('#ochoGo').disabled = false;
       $('#ochoMsg').textContent = 'Se movió poco. Repite girándolo de lado y boca abajo.';
     }
   }, 150);
@@ -1451,7 +1524,7 @@ function ochoResultado(pares) {
 function openOcho() {
   openSheet('sh-ocho');
   $('#ochoGo').textContent = 'Empezar'; $('#ochoGo').disabled = false; $('#ochoBar').style.width = '0%';
-  try { if (matchMedia('(prefers-reduced-motion: reduce)').matches) $('#ochoArt').pauseAnimations(); } catch (e) { }
+  ajustaSensores();
 }
 $('#bOcho').addEventListener('click', openOcho);
 $('#bOcho2').addEventListener('click', openOcho);
@@ -1511,14 +1584,17 @@ $('#bStart').addEventListener('click', async () => {
   try { if (typeof DeviceOrientationEvent !== 'undefined' && DeviceOrientationEvent.requestPermission) await DeviceOrientationEvent.requestPermission(); } catch (e) { }
   S.started = true;
   $('#start').classList.add('hidden');
-  startOrientation(); startGPS(); startCamera(); wake();
+  startOrientation(); startGPS(); camara(); wake(); ultUso = Date.now();
   if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => { });
   if (S.avisoInicio) toast(S.avisoInicio, 7000);
   if (S.set.fixed) updGround(true);
 });
 $('#bCalTxt').textContent = vehicle() ? 'Anclar' : 'Calibrar';
-setInterval(tick, 80);
-setInterval(updStatus, 1000);
+setInterval(tick, 100);
+setInterval(miraPausa, 5000);
+$('#pausa').addEventListener('click', () => pausar(false));
+ochoAnima();
+setInterval(() => { if (!document.hidden && !S.pausa) updStatus(); }, 1000);
 updStatus();
 if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).catch(() => { });
 
@@ -1563,5 +1639,5 @@ checkUpdate();
   vialIndex(); refLoad().catch(() => { });
 })();
 addEventListener('online', () => refLoad().catch(() => { }));
-window.__visor = { S, Geo, astroHoy, cerrosCerca, RF, refLoad, refLocal, enrich, DEM, autoPrefetch, fix, compute, castRay, report, kml, vialidad, compareTruth };
+window.__visor = { S, Geo, SENS, pausar, uso: t => { ultUso = t; }, astroHoy, cerrosCerca, RF, refLoad, refLocal, enrich, DEM, autoPrefetch, fix, compute, castRay, report, kml, vialidad, compareTruth };
 }

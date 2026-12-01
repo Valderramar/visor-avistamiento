@@ -37,6 +37,10 @@ App web (PWA) para Android que estima la ubicación de una columna de humo: el u
 6. **Horizonte**: si la mira pasa sobre el terreno, se entrega el horizonte visible (mayor ángulo del DEM) como punto de referencia (`hit.kind = 'horizonte'`), con la zona posible detrás hasta el último terreno.
 7. **Referencias** del punto: dentro de la cobertura de `data/ref` las arma `refer.js` en el teléfono, sin consultar a nadie; fuera de ella, sector (Nominatim), localidades cercanas (Overpass), ruta con km oficial, costado y pista/calzada hacia qué localidad (Red Vial de Vialidad: primero celdas locales, luego consulta en línea, luego OpenStreetMap).
 
+## Consumo
+
+El teléfono se calienta con lo que queda encendido: la cámara (720p) se apaga con una hoja abierta, en segundo plano o en pausa (`camara()`); `ajustaSensores()` enciende solo los sensores que se usan; a los 2 min sin tocar ni mover entra en pausa (`miraPausa()`); la pantalla se escribe solo si cambió (`put`, `chip`). Nada puede reintentarse en cada lectura del GPS: `autoPrefetch` espera 5 min tras un fallo.
+
 ## Convenciones
 
 - Puntos cardinales con **W** (WNW, SW, NNW…), también en GMS, para que la O no se confunda con cero por radio.

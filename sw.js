@@ -1,5 +1,5 @@
 /* Service worker: la app abre y mide sin señal. */
-const V = 'visor-v1.15.0';
+const V = 'visor-v1.15.1';
 const SHELL = ['./', 'index.html', 'version.json', 'app.js', 'geo.js', 'decl.js', 'refer.js', 'desvio.js', 'sol.js', 'leaflet.js', 'leaflet.css', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png', 'icon-maskable-512.png', 'data/vial/index.json', 'data/ref/index.json'];
 const VIGENTES = [V, 'visor-vial', 'visor-dem', 'visor-mapa', 'visor-fuentes'];
 self.addEventListener('install', e => { e.waitUntil(caches.open(V).then(c => c.addAll(SHELL.map(u => new Request(u, { cache: 'reload' }))))); self.skipWaiting(); });
