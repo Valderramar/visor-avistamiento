@@ -1,7 +1,7 @@
 /* Visor de avistamiento: interfaz, sensores, terreno, mapa y bitácora. */
 {
 'use strict';
-const VERSION = '1.15.1';
+const VERSION = '1.15.2';
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const parseNum = s => parseFloat(String(s ?? '').trim().replace('−', '-').replace(',', '.'));
@@ -522,6 +522,8 @@ async function compute(res) {
   res.k = k; res.maxD = maxD; res.sigAz = sa; res.sigEl = se;
   const center = await castRay(o, res.h0, res.az, res.el, maxD, k);
   res.demSrc = center.src;
+  const cerca = center.hit && sueloCerca(center, res);
+  if (cerca) { Object.assign(res, { suelo: cerca, hit: null, poly: null, near: null, far: null, profile: null, cover: maxD, avisos: [] }); return; }
   res.profile = { d: center.pts.map(p => p.d), H: center.H };
   res.cover = center.cover;
   const partial = center.cover < maxD - 1;
@@ -559,20 +561,34 @@ async function compute(res) {
   if (res.hit) { res.cerca = nearCheck(center, res); res.agua = await waterAt(center, res); }
   res.avisos = avisosDe(res);
 }
+/* El cruce se busca desde los 60 m. Si ahí la visual ya va bajo el terreno, ese borde no es un punto: el choque está antes, y se calcula de verdad. */
+function sueloCerca(r, res) {
+  const i = r.hit.i, d = r.pts[i].d;
+  if (r.hit.d !== d || d > 90) return null;
+  const n = Geo.intersectProfile(r.pts, r.H, res.h0, res.el, res.k, 0.5), sig = nextCross(r, res, d);
+  const p = sig ? Geo.destination(res.obs.lat, res.obs.lon, res.az, sig) : null;
+  return { d: n ? Math.min(n.d, d) : d, firme: Geo.rayHeight(res.h0, res.el, d, res.k) - r.H[i] < -LIM.errDem, next: sig, p };
+}
+/* Siguiente cruce, a más de 300 m, después de que la visual vuelve a salir del terreno. */
+function nextCross(r, res, desde) {
+  let out = false;
+  for (let i = 0; i < r.pts.length; i++) {
+    const d = r.pts[i].d;
+    if (d <= desde || !isFinite(r.H[i])) continue;
+    if (Geo.rayHeight(res.h0, res.el, d, res.k) > r.H[i]) out = true;
+    else if (out) { if (d >= LIM.cerca) return d; out = false; }
+  }
+  return null;
+}
+const sueloTxt = s => s.firme ? 'La mira apunta al suelo, a unos ' + km(s.d) + ' de ti. No hay punto que estimar: levanta la mira hasta la base del humo.'
+  : 'La visual choca con el suelo a unos ' + km(s.d) + ', y tan cerca el modelo de terreno puede equivocarse. No doy un punto porque sería falso.' + (s.next ? ' Si nada te tapa la vista, el siguiente cruce está a ' + km(s.next) + ': ' + dms(s.p[0], s.p[1]) + '.' : ' Busca un lugar más despejado o levanta la mira.');
 /* Cruce pegado al observador. Es firme si sigue ahí con el terreno 5 m más abajo (una loma); si no, lo decide el error del modelo. */
 function nearCheck(r, res) {
   if (res.hit.d >= LIM.cerca) return null;
   const low = { pts: r.pts, H: r.H.map(h => h - LIM.errDem) };
   const hit = res.hit.kind === 'horizonte' ? horizon(low, res.h0, res.k) : Geo.intersectProfile(low.pts, low.H, res.h0, res.el, res.k, 60);
   const firme = !!hit && hit.d < LIM.cerca;
-  let out = false;
-  for (let i = 0; i < r.pts.length; i++) {
-    const d = r.pts[i].d;
-    if (d <= res.hit.d || !isFinite(r.H[i])) continue;
-    if (Geo.rayHeight(res.h0, res.el, d, res.k) > r.H[i]) out = true;
-    else if (out) { if (d >= LIM.cerca) return { firme, next: d }; out = false; }
-  }
-  return { firme, next: null };
+  return { firme, next: nextCross(r, res, res.hit.d) };
 }
 /* Mar y lagos son planos en el modelo; de 4.000 puntos medidos, ninguno en tierra bajó de 0,3 m de rango en 120 m. */
 async function waterAt(r, res) {
@@ -869,7 +885,7 @@ function report(res) {
     }
     if (res.road) { out.push('Ruta: ' + roadKm(res.road)); out.push('Posición: ' + roadPos(res.road)); }
     out.push('Mapa: https://www.google.com/maps/search/?api=1&query=' + res.hit.lat.toFixed(5) + ',' + res.hit.lon.toFixed(5));
-  } else out.push('Sin punto sobre el terreno: solo rumbo.');
+  } else out.push(res.suelo ? 'Sin punto: ' + (res.suelo.firme ? 'la mira apuntaba al suelo, a unos ' + km(res.suelo.d) + ' del observador.' : 'la visual choca con el suelo a unos ' + km(res.suelo.d) + '.') : 'Sin punto sobre el terreno: solo rumbo.');
   out.push('Corrección: ' + howText(res));
   return out.join('\n');
 }
@@ -912,7 +928,7 @@ function drawResultMap(res) {
   const m = makeMap('resMap'); if (!m) return;
   const o = res.obs, pts = [[o.lat, o.lon]];
   if (res.poly) { L.polygon(res.poly, { color: '#ff5a1f', weight: 1.5, fillColor: '#ff5a1f', fillOpacity: 0.22 }).addTo(m); pts.push(...res.poly); }
-  const endD = res.hit ? (res.hit.kind === 'horizonte' ? (res.behind || res.hit.d + 500) : (res.far || res.farHz || res.maxD)) : Math.min(res.maxD, res.cover || res.maxD), end = Geo.destination(o.lat, o.lon, res.az, endD);
+  const endD = res.suelo ? Math.max(10, Math.min(60, res.suelo.d)) : res.hit ? (res.hit.kind === 'horizonte' ? (res.behind || res.hit.d + 500) : (res.far || res.farHz || res.maxD)) : Math.min(res.maxD, res.cover || res.maxD), end = Geo.destination(o.lat, o.lon, res.az, endD);
   if (res.hit) {
     L.polyline([[o.lat, o.lon], [res.hit.lat, res.hit.lon]], { color: '#ff5a1f', weight: 3 }).addTo(m);
     L.polyline([[res.hit.lat, res.hit.lon], end], { color: '#ff5a1f', weight: 2, dashArray: '6 6' }).addTo(m);
@@ -966,8 +982,10 @@ function renderResult(res) {
   const b = $('#resBody');
   let h = '';
   if (res.err) h += '<div class="warnbox">' + esc(res.err) + '</div>';
+  else if (res.suelo) h += '<div class="warnbox">' + esc(sueloTxt(res.suelo)) + '</div>';
   else if (!res.hit && !(res.cover != null && res.cover < (res.maxD || 0) - 1)) h += '<div class="warnbox">La línea de vista no toca el terreno dentro de ' + esc(km(res.maxD || num('range') * 1000)) + '. Puede que apuntaras sobre el horizonte o a la columna en vez de su base. Igual puedes guardar el rumbo para cruzarlo con otra visual.</div>';
   const isHz = res.hit && res.hit.kind === 'horizonte';
+  $('#sh-result h2').textContent = res.suelo ? 'Sin punto' : isHz ? 'Horizonte' : res.hit ? 'Punto estimado' : 'Solo rumbo';
   if (!res.err) for (const x of res.avisos || []) h += '<div class="warnbox">' + esc(x.largo) + '</div>';
   if (!res.err && res.cover != null && res.cover < (res.maxD || 0) - 1 && !res.hit) h += '<div class="warnbox">Sin señal: el terreno guardado en ese rumbo llega solo hasta ' + esc(km(res.cover)) + ' y la línea de vista no toca el suelo antes. Guarda el rumbo para cruzarlo, o mide de nuevo cuando haya señal. Con señal, la app guarda sola el terreno de tu zona.</div>';
   else if (!res.err && res.cover != null && res.cover < (res.maxD || 0) - 1) h += '<p class="note">Calculado sin señal con el terreno guardado (hasta ' + esc(km(res.cover)) + ' en ese rumbo).</p>';
@@ -996,12 +1014,13 @@ function renderResult(res) {
   h += '</div><div id="cmpBox"></div>';
   if (res.profile) h += '<h3>Perfil de la línea de vista</h3><div class="fig"><canvas id="prof"></canvas></div><p class="note" style="margin-top:4px">Verde: terreno. Naranjo: tu línea de vista con curvatura y refracción. Marcas: borde cercano y lejano de la zona.</p>';
   if (res.h0 != null) h += '<p class="note">Observador a ' + Math.round(res.h0) + ' m (suelo ' + Math.round(res.ground) + ' m por ' + esc(res.gSrc || 'DEM') + ' + ' + esc(nf(num('eye') + num('extra'), 1)) + ' m). Terreno: ' + esc(res.demSrc || '—') + '. Corrección: ' + esc(howText(res)) + '.</p>';
-  h += '<div class="actions"><button class="btn" id="rCopy">Copiar reporte</button><button class="btn" id="rShare">Compartir</button>';
-  h += '<button class="btn lime" id="rSave">Guardar</button><button class="btn ghost" id="rNew">Nueva visual</button></div>';
+  if (res.suelo) h += '<div class="actions"><button class="btn lime" id="rNew" style="grid-column:1/-1">Nueva visual</button></div>';
+  else h += '<div class="actions"><button class="btn" id="rCopy">Copiar reporte</button><button class="btn" id="rShare">Compartir</button>';
+  if (!res.suelo) h += '<button class="btn lime" id="rSave">Guardar</button><button class="btn ghost" id="rNew">Nueva visual</button></div>';
   b.innerHTML = h;
-  $('#rCopy').onclick = () => copyText(report(res), 'Reporte copiado');
-  $('#rShare').onclick = () => shareText(report(res));
-  $('#rSave').onclick = () => saveEntry(res);
+  if ($('#rCopy')) $('#rCopy').onclick = () => copyText(report(res), 'Reporte copiado');
+  if ($('#rShare')) $('#rShare').onclick = () => shareText(report(res));
+  if ($('#rSave')) $('#rSave').onclick = () => saveEntry(res);
   $('#rNew').onclick = () => closeSheet();
   if ($('#clGo')) $('#clGo').onclick = () => {
     const v = parseNum($('#clEl').value);

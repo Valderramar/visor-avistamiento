@@ -89,6 +89,7 @@ a.btn{text-decoration:none;color:var(--ink)}
 
 /* Hojas */
 .sheet{position:fixed;left:0;right:0;bottom:0;z-index:30;max-height:92%;height:92%;background:var(--forest);border-radius:20px 20px 0 0;box-shadow:0 -8px 30px rgba(0,0,0,.5);display:flex;flex-direction:column;transform:translateY(105%);visibility:hidden;transition:transform .25s ease-out,visibility 0s .25s}
+body:has(.sheet.open) .hud{visibility:hidden}
 .sheet.open{transform:none;visibility:visible;transition:transform .25s ease-out}
 .pausa{position:fixed;inset:0;z-index:25;background:rgba(6,20,15,.94);display:grid;place-content:center;text-align:center;padding:24px;width:100%}
 .pausa b{font:700 30px/1.2 var(--num)}
