@@ -18,7 +18,7 @@ function tilePng(z, x, y) {
 }
 const solid = (() => { const p = new PNG({ width: 256, height: 256 }); for (let k = 0; k < p.data.length; k += 4) { p.data[k] = 200; p.data[k + 1] = 214; p.data[k + 2] = 190; p.data[k + 3] = 255; } return PNG.sync.write(p); })();
 const MIME = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.png': 'image/png', '.webmanifest': 'application/manifest+json' };
-const srv = http.createServer((q, r) => { let p = decodeURIComponent(q.url.split('?')[0]); if (p.endsWith('/')) p += 'index.html'; const f = p.startsWith('/data/vial/') ? path.join(__dirname, '.vialout', p.slice(11)) : path.join(ROOT, p); if (!fs.existsSync(f)) { r.writeHead(404); return r.end(); } r.writeHead(200, { 'Content-Type': MIME[path.extname(f)] || 'application/octet-stream' }); fs.createReadStream(f).pipe(r); }).listen(8099);
+const srv = http.createServer((q, r) => { let p = decodeURIComponent(q.url.split('?')[0]); if (p.startsWith('/data/ref/')) { r.writeHead(404); return r.end(); } if (p.endsWith('/')) p += 'index.html'; const f = p.startsWith('/data/vial/') ? path.join(__dirname, '.vialout', p.slice(11)) : path.join(ROOT, p); if (!fs.existsSync(f)) { r.writeHead(404); return r.end(); } r.writeHead(200, { 'Content-Type': MIME[path.extname(f)] || 'application/octet-stream' }); fs.createReadStream(f).pipe(r); }).listen(8099);
 const HIT = { lat: -41.44623, lon: -72.90830 };
 function roadMock() {
   const line = (offE, from, to) => { const g = []; for (let s = from; from < to ? s <= to : s >= to; s += from < to ? 500 : -500) { const p = Geo.destination(HIT.lat, HIT.lon, 0, s), q = Geo.destination(p[0], p[1], 90, offE); g.push({ lat: q[0], lon: q[1] }); } return g; };
@@ -138,7 +138,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   await page.setGeolocation({ latitude: OBS.lat, longitude: OBS.lon, accuracy: 5 }); await sleep(2000);
   await page.click('#bCal'); await sleep(1500);
   await page.screenshot({ path: SHOTS + '/7_cal_list.png' });
-  await page.click('#calList .item'); await sleep(1500);
+  await page.evaluate(() => [...document.querySelectorAll('#calList .item')].find(b => b.innerText.includes('Cerro de prueba')).click()); await sleep(1500);
   const tAz = Geo.bearing(OBS.lat, OBS.lon, HLAT, HLON);
   const tEl = await page.evaluate(() => window.__visor.S.target.expEl);
   await aim(tAz + 1.2, tEl - 0.4, 3); await sleep(1200);
@@ -168,7 +168,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   console.log('VEH no anchor', vh0);
   await page.click('#bCal'); await sleep(1200);
   await page.screenshot({ path: SHOTS + '/10_veh_anchor_sheet.png' });
-  await page.click('#calList .item'); await sleep(1200);
+  await page.evaluate(() => [...document.querySelectorAll('#calList .item')].find(b => b.innerText.includes('Cerro de prueba')).click()); await sleep(1200);
   const tEl2 = await page.evaluate(() => window.__visor.S.target.expEl);
   await aimVeh(tAz, tEl2); await sleep(1500);
   await page.click('#bFix'); await sleep(600);

@@ -17,6 +17,7 @@ App web (PWA) para Android que estima la ubicación de una columna de humo: el u
 | `sw.js` | Service worker: app de red primero con `cache: 'no-cache'`; teselas DEM, de mapa y celdas viales con caché primero. |
 | `version.json` | Versión publicada; la app la compara para autoactualizarse. |
 | `desvio.js` | Curva de desvío de la brújula (armónicos 1 y 2) medida con una vuelta de ida y otra de regreso contra el giroscopio; se descuenta en `rawOf()`. Vale 2 h y 500 m (`LIM`); el término constante lo pone el hito. |
+| `sol.js` | Azimut y altura del sol y la luna sin red (Meeus), para calibrar: se apunta al astro y la brújula se mide al bajar el teléfono al horizonte, con el giroscopio de puente. |
 | `refer.js` | Elige y redacta la referencia de un punto (lugar, relieve, río, acceso, agua, alertas) sin red ni DOM, con la precisión de la zona. |
 | `data/ref/` | Base de referencias sin señal: `pack.json` (lugares, cruces, puentes y ríos por celda), `admin.json`, `agua.json`, `areas.json`, `index.json` (versión, fuentes, cobertura). |
 | `data/vial/` | Red Vial de Vialidad (MOP) para Los Lagos y Los Ríos en celdas de 0,1° (`c/<lat10>_<lon10>.json`) + `index.json`. La genera la Action. |

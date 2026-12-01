@@ -1,7 +1,7 @@
 /* Visor de avistamiento: interfaz, sensores, terreno, mapa y bitácora. */
 {
 'use strict';
-const VERSION = '1.14.0';
+const VERSION = '1.15.0';
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const parseNum = s => parseFloat(String(s ?? '').trim().replace('−', '-').replace(',', '.'));
@@ -352,10 +352,10 @@ function tick() {
     $('#el').textContent = sg(c.el, 1) + '°';
     const sp = m.spread;
     chip($('#stab'), sp < 0.35 ? 'ok' : sp < 1 ? 'mid' : 'bad', (sp < 0.35 ? 'Estable ' : sp < 1 ? 'Casi ' : 'Moviendo ') + '±' + nf(sp, 1) + '°');
-    if (S.mode === 'cal' && S.target && o) {
-      const tAz = Geo.bearing(o.lat, o.lon, S.target.lat, S.target.lon), dA = signed(tAz - c.az);
-      let s = !isFinite(c.az) ? 'Mira la cumbre' : Math.abs(dA) < 0.4 ? 'Rumbo ✓' : (dA > 0 ? 'Gira → ' : '← Gira ') + nf(Math.abs(dA), 1) + '°';
-      if (S.target.expEl != null && S.set.calEl) { const dE = S.target.expEl - c.el; s += Math.abs(dE) < 0.3 ? ' · Altura ✓' : (dE > 0 ? ' · Sube ' : ' · Baja ') + nf(Math.abs(dE), 1) + '°'; }
+    if (S.mode === 'cal' && S.target && o && !S.astro) {
+      const mt = metaDe(o), tAz = mt.az, dA = signed(tAz - c.az);
+      let s = !isFinite(c.az) ? (S.target.astro ? 'Centra la mira' : 'Mira la cumbre') : Math.abs(dA) < 0.4 ? 'Rumbo ✓' : (dA > 0 ? 'Gira → ' : '← Gira ') + nf(Math.abs(dA), 1) + '°';
+      if (mt.el != null && (S.target.astro || S.set.calEl)) { const dE = mt.el - c.el; s += Math.abs(dE) < 0.3 ? ' · Altura ✓' : (dE > 0 ? ' · Sube ' : ' · Baja ') + nf(Math.abs(dE), 1) + '°'; }
       $('#gDelta').textContent = s;
     }
   } else {
@@ -375,6 +375,7 @@ function tick() {
     if (S.vUnShown) { S.vUnShown = false; if (S.mode !== 'cal') { $('#guide').classList.add('hidden'); $('#bFix').textContent = 'Fijar'; $('#bFix').classList.remove('cal'); } }
     $('#bFix').disabled = !(m && o);
   }
+  if (S.astro && o) pasoAstro(o);
   if (openId === 'sh-set') liveDiag(o);
 }
 function liveDiag(o) {
@@ -1003,7 +1004,7 @@ function tooNear(o, d) {
   return ang <= LIM.hito ? '' : 'Ese punto está muy cerca: a ' + km(d) + ', el error del GPS (±' + km(acc) + ') equivale a ±' + nf(ang, 0) + '° de rumbo. Usa uno a más de ' + km(Math.ceil(acc / Math.tan(LIM.hito * Geo.D2R) / 100) * 100) + '.';
 }
 function badCal(sesgo, dEl) {
-  if (sesgo != null && Math.abs(signed(sesgo)) > LIM.sesgo) return 'No calibré: la brújula difiere ' + nf(Math.abs(signed(sesgo)), 0) + '° del hito. Revisa que sea ese hito; si lo es, aléjate de metales y haz el 8.';
+  if (sesgo != null && Math.abs(signed(sesgo)) > LIM.sesgo) return 'No calibré: la brújula difiere ' + nf(Math.abs(signed(sesgo)), 0) + '° del hito. Revisa que sea ese hito; si lo es, aléjate de metales y revisa la brújula en Más opciones.';
   if (dEl != null && Math.abs(dEl) > LIM.incl) return 'No calibré: el ángulo difiere ' + nf(Math.abs(dEl), 1) + '° de lo esperado. Revisa que sea ese hito, su cota y que la mira esté en la cumbre.';
   return '';
 }
@@ -1046,39 +1047,111 @@ function anchorCourse() {
 }
 async function openCal() {
   openSheet('sh-cal'); renderCalCur();
-  $('#calTitle').textContent = vehicle() ? 'Anclar el rumbo' : 'Calibrar con un hito';
+  $('#calTitle').textContent = vehicle() ? 'Anclar el rumbo' : 'Calibrar';
   $('#vehBox').classList.toggle('hidden', !vehicle());
   $('#bOcho').classList.toggle('hidden', vehicle());
-  $('#calIntro').classList.toggle('hidden', vehicle());
   const o = observer();
-  setTimeout(() => {
+  renderSol(o);
+  $('#calMas').ontoggle = () => {
+    if (!$('#calMas').open) return;
     const m = makeMap('calMap'); if (!m) return;
-    const c = o ? [o.lat, o.lon] : [-41.47, -72.94];
-    m.setView(c, 10); if (o) mk(m, o.lat, o.lon, '#d8f84a', 7, 'Tú');
+    m.setView(o ? [o.lat, o.lon] : [-41.47, -72.94], 10); if (o) mk(m, o.lat, o.lon, '#d8f84a', 7, 'Tú');
     let pick = null;
     m.on('click', e => { $('#cLat').value = e.latlng.lat.toFixed(5); $('#cLon').value = e.latlng.lng.toFixed(5); if (pick) pick.remove(); pick = mk(m, e.latlng.lat, e.latlng.lng, '#ff5a1f', 7); });
     if (lmCache && lmCache.items) lmCache.items.slice(0, 25).forEach(x => mk(m, x.lat, x.lon, '#ff7a45', 4));
-    m.invalidateSize();
-  }, 300);
-  if (!o) { $('#calList').innerHTML = '<div class="empty">Esperando tu posición para buscar hitos cercanos.</div>'; return; }
+  };
+  if ($('#calMas').open) $('#calMas').ontoggle();
+  if (!o) { $('#calList').innerHTML = '<div class="empty">Esperando tu posición para buscar cerros cercanos.</div>'; return; }
   if (lmCache && Geo.distance(o.lat, o.lon, lmCache.lat, lmCache.lon) < 3000) return renderLandmarks(lmCache.items, o);
   $('#calList').innerHTML = '<div class="empty"><span class="spin"></span> Buscando volcanes y cerros…</div>';
   try {
-    const els = await overpass(`[out:json][timeout:25];(node(around:110000,${o.lat},${o.lon})[natural=volcano][name];node(around:60000,${o.lat},${o.lon})[natural=peak][name][ele];);out body 600;`);
-    const items = els.map(e => ({ name: e.tags.name, kind: e.tags.natural, lat: e.lat, lon: e.lon, ele: parseNum(e.tags.ele), d: Geo.distance(o.lat, o.lon, e.lat, e.lon), b: Geo.bearing(o.lat, o.lon, e.lat, e.lon) }))
-      .filter(x => x.kind === 'volcano' || x.ele >= 700);
+    const items = await cerrosCerca(o);
     lmCache = { lat: o.lat, lon: o.lon, items };
     renderLandmarks(items, o);
-  } catch (e) { $('#calList').innerHTML = '<div class="empty">No pude buscar hitos (¿sin señal?). Usa el mapa o escribe las coordenadas.</div>'; }
+  } catch (e) { $('#calList').innerHTML = '<div class="empty">No pude buscar cerros. Usa el sol, o marca un punto en Más opciones.</div>'; }
+}
+/* Cerros con cota guardados en el teléfono; fuera de esa cobertura se consultan en línea. */
+async function cerrosCerca(o) {
+  const item = (name, kind, lat, lon, ele) => ({ name, kind, lat, lon, ele, d: Geo.distance(o.lat, o.lon, lat, lon), b: Geo.bearing(o.lat, o.lon, lat, lon) });
+  let items = [];
+  try {
+    const D = await Promise.race([refLoad(), espera(4000).then(() => { throw new Error('lento'); })]);
+    for (const k of Refer.claves(o.lat, o.lon, 110000)) for (const p of (D.ref[k] && D.ref[k].p) || [])
+      if (p[5] && (p[0] === 'vol' || (p[0] === 'cer' && p[5] >= 300))) items.push(item(p[4], p[0] === 'vol' ? 'volcano' : 'peak', p[2] / 1e5, p[1] / 1e5, p[5]));
+    items = items.filter(x => x.d < (x.kind === 'volcano' ? 110000 : 60000));
+  } catch (e) { items = []; }
+  if (items.length) return items;
+  const els = await overpass(`[out:json][timeout:25];(node(around:110000,${o.lat},${o.lon})[natural=volcano][name];node(around:60000,${o.lat},${o.lon})[natural=peak][name][ele];);out body 600;`);
+  return els.map(e => item(e.tags.name, e.tags.natural, e.lat, e.lon, parseNum(e.tags.ele))).filter(x => x.kind === 'volcano' || x.ele >= 700);
 }
 function renderLandmarks(items, o) {
-  const vol = items.filter(x => x.kind === 'volcano').sort((a, b) => a.d - b.d).slice(0, 15);
-  const pk = items.filter(x => x.kind !== 'volcano').sort((a, b) => a.d - b.d).slice(0, 25);
+  const m = meanVec(350), c = m && correct(rawOf(m), o), h0 = (S.ground && isFinite(S.ground.h) ? S.ground.h : 50) + num('eye') + num('extra');
+  const all = items.filter(x => !tooNear(o, x.d)).map(x => Object.assign({}, x, { ang: isFinite(x.ele) ? Geo.expectedElevation(h0, x.ele, x.d, num('k')) : -9 })).sort((a, b) => b.ang - a.ang);
+  if (!all.length) { $('#calList').innerHTML = '<div class="empty">No encontré cerros con nombre cerca. Usa el sol, o marca un punto en Más opciones.</div>'; return; }
+  const frente = c && isFinite(c.az) ? all.filter(x => Math.abs(signed(x.b - c.az)) <= 25).slice(0, 4) : [];
+  const resto = all.filter(x => !frente.includes(x)).slice(0, 14), lista = frente.concat(resto);
   const row = (x, i) => '<button class="item" data-i="' + i + '"><div class="t"><b>' + esc(x.name) + '</b><span>' + (x.kind === 'volcano' ? 'Volcán' : 'Cerro') + (isFinite(x.ele) ? ' · ' + Math.round(x.ele) + ' m' : '') + '</span></div><div class="n">' + esc(km(x.d)) + '<br><span class="sub">' + esc(nf(x.b, 0)) + '° ' + esc(Geo.cardinal(x.b)) + '</span></div></button>';
-  const all = vol.concat(pk);
-  if (!all.length) { $('#calList').innerHTML = '<div class="empty">No encontré hitos con nombre cerca. Usa el mapa.</div>'; return; }
-  $('#calList').innerHTML = (vol.length ? '<div class="sub">Volcanes</div>' + vol.map((x, i) => row(x, i)).join('') : '') + (pk.length ? '<div class="sub" style="margin-top:8px">Cerros</div>' + pk.map((x, i) => row(x, i + vol.length)).join('') : '');
-  $('#calList').querySelectorAll('.item').forEach(btn => btn.addEventListener('click', () => setTarget(all[+btn.dataset.i])));
+  $('#calList').innerHTML = (frente.length ? '<div class="sub">Hacia donde apuntas</div>' + frente.map(row).join('') : '') + (resto.length ? '<div class="sub" style="margin-top:8px">' + (frente.length ? 'En otras direcciones' : 'Los que más se destacan') + '</div>' + resto.map((x, i) => row(x, i + frente.length)).join('') : '');
+  $('#calList').querySelectorAll('.item').forEach(btn => btn.addEventListener('click', () => setTarget(lista[+btn.dataset.i])));
+}
+/* Sol y luna: se apunta al astro, el giroscopio guarda ese rumbo y la brújula se calibra al bajar el teléfono al horizonte,
+   porque inclinada hacia arriba su error es otro. */
+const ASTRO = { sol: { n: 'el sol', min: 3, max: 60 }, luna: { n: 'la luna', min: 3, max: 60 } };
+function astroHoy(o) {
+  const t = Date.now(), s = Sol.sol(t, o.lat, o.lon), l = Sol.luna(t, o.lat, o.lon);
+  if (s.el >= ASTRO.sol.min && s.el <= ASTRO.sol.max) return { k: 'sol', p: s };
+  if (s.el < 0 && l.el >= ASTRO.luna.min && l.el <= ASTRO.luna.max && l.ilum > 0.15) return { k: 'luna', p: l };
+  for (let i = 1; i < 144; i++) { const x = Sol.sol(t + i * 6e5, o.lat, o.lon); if (x.el >= ASTRO.sol.min && x.el <= ASTRO.sol.max) return { espera: t + i * 6e5, alto: s.el > ASTRO.sol.max }; }
+  return {};
+}
+function renderSol(o) {
+  const a = o ? astroHoy(o) : {}, b = $('#bSol');
+  b.disabled = !a.k; b.style.opacity = a.k ? '' : '.5';
+  b.textContent = (vehicle() ? 'Anclar con ' : 'Calibrar con ') + (a.k ? ASTRO[a.k].n : 'el sol');
+  const h = a.espera ? new Date(a.espera).toLocaleTimeString('es-CL', { hour: '2-digit', minute: '2-digit', hour12: false }) : '';
+  const fin = vehicle() ? '.' : '; después baja el teléfono al horizonte y listo.';
+  $('#solInfo').textContent = !o ? 'Esperando tu posición.' : a.k === 'sol' ? 'Mira la pantalla, no el sol, y sin zoom. Toca, pon la mira en el sol y toca de nuevo' + fin : a.k ? 'Toca, pon la mira en la luna y toca de nuevo' + fin : a.espera ? (a.alto ? 'El sol está muy alto ahora. ' : 'El sol no está disponible ahora. ') + 'Sirve desde las ' + h + '.' : '';
+  b.onclick = () => a.k && setAstro(a.k);
+}
+function setAstro(k) {
+  S.target = { name: k === 'sol' ? 'Sol' : 'Luna', astro: k }; S.mode = 'cal'; S.astro = null;
+  $('#bFix').textContent = vehicle() ? 'Anclar' : 'Calibrar'; $('#bFix').classList.add('cal'); $('#reticle').classList.add('cal');
+  $('#guide').classList.remove('hidden'); $('#bCancel').classList.remove('hidden');
+  $('#gName').textContent = 'Apunta a ' + ASTRO[k].n;
+  $('#gInfo').textContent = k === 'sol' ? 'Mira la pantalla, no el sol. Sin zoom.' : 'Centra la mira y toca Calibrar';
+  closeSheet();
+}
+const metaDe = o => { const t = S.target; if (t.astro) { const p = Sol[t.astro](Date.now(), o.lat, o.lon); return { az: p.az, el: p.el }; } return { az: Geo.bearing(o.lat, o.lon, t.lat, t.lon), el: t.expEl }; };
+function calAstro(o) {
+  const t = S.target, p = metaDe(o), n = ASTRO[t.astro].n, g = fresh('g') ? Geo.ventana(S.buf.g, S.tap && performance.now() - S.tap < 1500 ? S.tap : performance.now()) : null;
+  if (!g) return toast('Tu teléfono no entrega giroscopio: calibra con un cerro.', 4200);
+  if (g.spread > 1) return toast('El teléfono se mueve mucho. Sujétalo con las dos manos y vuelve a tocar.');
+  const G = Geo.vecToAngles(g.v), el = G.el - (S.tilt ? S.tilt.b : 0);
+  if (Math.abs(el - p.el) > LIM.incl) return toast('La mira no está en ' + n + ': difiere ' + nf(Math.abs(el - p.el), 1) + '° de altura. Céntrala y vuelve a tocar.', 4200);
+  if (navigator.vibrate) navigator.vibrate(40);
+  const dG = signed(p.az - G.az);
+  if (vehicle()) { S.anchor = { dAz: dG, dEl: 0, name: n, t: Date.now() }; exitCal(); return toast('Rumbo anclado con ' + n + '. Ahora apunta al humo y fija.', 3600); }
+  S.astro = { dG, n, t: Date.now(), d: [] };
+  $('#bFix').disabled = true;
+  $('#gName').textContent = 'Ahora baja el teléfono'; $('#gInfo').textContent = 'Apunta al horizonte y mantenlo quieto un par de segundos';
+}
+function pasoAstro(o) {
+  const A = S.astro, m = meanVec(150), g = meanVec(150, 'g');
+  $('#bFix').disabled = true;
+  if (Date.now() - A.t > 30000) { exitCal(); return toast('No alcancé a calibrar. Repite: apunta, toca y baja el teléfono al horizonte.', 4200); }
+  $('#gDelta').textContent = A.d.length ? Math.min(100, A.d.length * 5) + ' %' : 'Horizonte';
+  if (!m || !g) return;
+  const raw = rawOf(m), vaz = Geo.norm360(Geo.vecToAngles(g.v).az + A.dG);
+  if (Math.abs(raw.el) > 12 || m.spread > 1) return;
+  A.d.push(signed(vaz - raw.az));
+  if (A.d.length < 20) return;
+  const r = A.d[0], dAz = signed(r + A.d.reduce((s, x) => s + signed(x - r), 0) / A.d.length), dec = declHere(o), no = badCal(dAz - dec, null);
+  if (no) { exitCal(); return toast('No calibré: la brújula difiere ' + nf(Math.abs(signed(dAz - dec)), 0) + '° de ' + A.n + '. Aléjate de metales y repite.', 5200); }
+  S.cal = { dAz, dEl: S.cal ? S.cal.dEl || 0 : 0, name: A.n, az: vaz, t: Date.now(), dec, src: activeSrc() };
+  store.set('visor.cal', S.cal);
+  if (navigator.vibrate) navigator.vibrate([30, 60, 30]);
+  exitCal(); updStatus();
+  toast('Calibrado con ' + A.n + ': sesgo de brújula ' + sg(signed(dAz - dec), 1) + '°', 4200);
 }
 async function setTarget(t) {
   const o = observer(); if (!o) return toast('Esperando posición GPS…');
@@ -1102,11 +1175,12 @@ async function setTarget(t) {
   } catch (e) { /* solo rumbo */ }
 }
 function exitCal() {
-  S.mode = 'fix'; S.target = null;
+  S.mode = 'fix'; S.target = null; S.astro = null;
   $('#bFix').textContent = 'Fijar'; $('#bFix').classList.remove('cal'); $('#reticle').classList.remove('cal');
   $('#guide').classList.add('hidden'); $('#bCancel').classList.add('hidden');
 }
 function calibrate(o) {
+  if (S.target && S.target.astro) return calAstro(o);
   const m = shot(1200), t = S.target;
   if (!m || !t) return toast('Sin datos de orientación');
   if (m.spread > 1) return toast('El teléfono se mueve mucho. Apóyalo y vuelve a intentar.');
@@ -1296,11 +1370,11 @@ $('#bInstall').addEventListener('click', async () => { if (!installEv) return; i
 /* ---------- Calibrar brújula: el 8 y la prueba de vuelta completa ---------- */
 const OCHO_DIRS = [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]]
   .concat([[1, 1, 1], [1, 1, -1], [1, -1, 1], [1, -1, -1], [-1, 1, 1], [-1, 1, -1], [-1, -1, 1], [-1, -1, -1]].map(v => v.map(x => x / Math.sqrt(3))));
-const OCHO = { on: false, bins: new Set(), t0: 0, need: 8, test: null };
+const OCHO = { on: false, bins: new Set(), t0: 0, need: 5, test: null };
 function ochoUp(e) {
   if (!OCHO.on || e.beta == null || e.gamma == null) return;
   const b = e.beta * Geo.D2R, g = e.gamma * Geo.D2R, u = [-Math.cos(b) * Math.sin(g), Math.sin(b), Math.cos(b) * Math.cos(g)];
-  let bi = -1, bd = 0.82;
+  let bi = -1, bd = 0.7;
   OCHO_DIRS.forEach((d, i) => { const c = d[0] * u[0] + d[1] * u[1] + d[2] * u[2]; if (c > bd) { bd = c; bi = i; } });
   if (bi >= 0) OCHO.bins.add(bi);
 }
@@ -1308,20 +1382,20 @@ addEventListener('deviceorientation', ochoUp);
 function ochoStart() {
   OCHO.on = true; OCHO.bins = new Set(); OCHO.t0 = Date.now();
   $('#ochoGo').disabled = true; $('#ochoRes').innerHTML = '';
-  $('#ochoMsg').textContent = 'Dibuja el 8 en el aire y gira la muñeca: pantalla hacia ti, hacia arriba, hacia abajo y de lado.';
+  $('#ochoMsg').textContent = 'Muévelo como quieras: de frente, de lado, boca arriba y boca abajo.';
   const iv = setInterval(() => {
-    const p = Math.min(1, OCHO.bins.size / OCHO.need), tp = Math.min(1, (Date.now() - OCHO.t0) / 8000);
+    const p = Math.min(1, OCHO.bins.size / OCHO.need), tp = Math.min(1, (Date.now() - OCHO.t0) / 6000);
     $('#ochoBar').style.width = Math.round(Math.min(p, tp) * 100) + '%';
-    if (p >= 1 && tp >= 1) {
-      clearInterval(iv); OCHO.on = false; $('#ochoGo').disabled = false; $('#ochoGo').textContent = 'Repetir el 8';
+    if ((p >= 1 && tp >= 1) || (OCHO.bins.size >= 3 && Date.now() - OCHO.t0 > 15000)) {
+      clearInterval(iv); OCHO.on = false; $('#ochoGo').disabled = false; $('#ochoGo').textContent = 'Repetir';
       if (navigator.vibrate) navigator.vibrate([30, 60, 30]);
       setCurva(null); S.vuelta = null;
       $('#ochoMsg').textContent = 'Listo. Ahora toca Probar y corregir: una vuelta de ida y otra de regreso.';
       if (S.cal) $('#ochoRes').innerHTML = '<div class="warnbox">Tienes una calibración con hito anterior al 8. Como la brújula pudo cambiar, conviene repetirla. <button class="btn sm" id="ochoClr" style="margin-top:8px">Borrar la calibración anterior</button></div>';
       if ($('#ochoClr')) $('#ochoClr').onclick = () => { S.cal = null; store.set('visor.cal', null); $('#ochoRes').innerHTML = ''; toast('Calibración anterior borrada'); updStatus(); };
-    } else if (Date.now() - OCHO.t0 > 45000) {
+    } else if (Date.now() - OCHO.t0 > 30000) {
       clearInterval(iv); OCHO.on = false; $('#ochoGo').disabled = false;
-      $('#ochoMsg').textContent = 'No alcanzó a cubrir todas las posiciones. Repite el 8 girando más la muñeca.';
+      $('#ochoMsg').textContent = 'Se movió poco. Repite girándolo de lado y boca abajo.';
     }
   }, 150);
 }
@@ -1367,7 +1441,7 @@ function ochoResultado(pares) {
     const v = c.suficiente ? c.amp : c.cruda;
     S.vuelta = { mala: v, t: Date.now() };
     setCurva(null);
-    return muestra('bad', 'Brújula no confiable: varía ±' + nf(v, 1) + '° al girar' + (c.amp > LIM.curvaAmp ? '' : ' y de forma irregular') + '. No se corrigió. Aléjate de vehículos y metales, saca la funda con imán, haz el 8 y repite; o usa el modo vehículo con ancla.');
+    return muestra('bad', 'Brújula no confiable: varía ±' + nf(v, 1) + '° al girar' + (c.amp > LIM.curvaAmp ? '' : ' y de forma irregular') + '. No se corrigió. Aléjate de vehículos y metales, saca la funda con imán, muévelo en todas direcciones y repite; o usa el modo vehículo con ancla.');
   }
   if (c.amp < 1.5) { setCurva(null); return muestra('ok', 'Brújula bien: varía ±' + nf(c.amp, 1) + '° al girar. No necesita corrección. Calibra con un hito para quitar lo que queda.'); }
   const o = observer();
@@ -1376,7 +1450,7 @@ function ochoResultado(pares) {
 }
 function openOcho() {
   openSheet('sh-ocho');
-  $('#ochoGo').textContent = 'Empezar el 8'; $('#ochoGo').disabled = false; $('#ochoBar').style.width = '0%';
+  $('#ochoGo').textContent = 'Empezar'; $('#ochoGo').disabled = false; $('#ochoBar').style.width = '0%';
   try { if (matchMedia('(prefers-reduced-motion: reduce)').matches) $('#ochoArt').pauseAnimations(); } catch (e) { }
 }
 $('#bOcho').addEventListener('click', openOcho);
@@ -1489,5 +1563,5 @@ checkUpdate();
   vialIndex(); refLoad().catch(() => { });
 })();
 addEventListener('online', () => refLoad().catch(() => { }));
-window.__visor = { S, Geo, RF, refLoad, refLocal, enrich, DEM, autoPrefetch, fix, compute, castRay, report, kml, vialidad, compareTruth };
+window.__visor = { S, Geo, astroHoy, cerrosCerca, RF, refLoad, refLocal, enrich, DEM, autoPrefetch, fix, compute, castRay, report, kml, vialidad, compareTruth };
 }
